@@ -100,7 +100,7 @@
     history.replaceState(null, '', hashFor({ q: S.view === 'search' ? S.q : '' }));
   }
 
-  // Alamat hash untuk suatu tampilan (dipakai tautan menu atas dan kalender mini)
+  // Alamat hash untuk suatu tampilan (dipakai tautan menu atas)
   function hashFor(over) {
     var v = Object.assign({ view: S.view, date: S.date, area: S.areaId, q: '' }, over);
     var p = new URLSearchParams();
@@ -199,7 +199,6 @@
   function renderToolbar() {
     var tb = $('toolbar');
     renderNav();
-    renderMiniCal();
     if (PAGE_TITLES[S.view]) {
       var tkids = [h('button', { onclick: function () { go({ view: 'day' }); } }, '\u2039 Kembali ke jadwal'),
         h('strong', null, PAGE_TITLES[S.view]),
@@ -839,7 +838,7 @@
     ]);
   }
 
-  // ------------------------------------------------------------------ menu atas & kalender mini
+  // ------------------------------------------------------------------ menu atas
   var PAGE_TITLES = { rooms: 'Daftar Ruangan', report: 'Laporan', search: 'Hasil Pencarian', users: 'Pengguna', admin: 'Kelola Area & Ruang' };
   var PAGE_VIEWS = { admin: renderAdmin, users: renderUsers, rooms: renderRooms, search: renderSearch, report: renderReport };
 
@@ -867,32 +866,6 @@
       items.push(manage, item('Pengguna', 'users', S.view === 'users'));
     }
     nav.replaceChildren.apply(nav, items);
-  }
-
-  // Tiga kalender bulan (bulan sebelumnya, bulan terpilih, bulan berikutnya) seperti di MRBS
-  function renderMiniCal() {
-    var box = $('minical');
-    var base = L.firstOfMonth(S.date);
-    var today = L.todayStr(OFF);
-    var sched = S.view === 'list' ? 'list' : 'day';
-    var months = [L.shiftMonth(base, -1), base, L.shiftMonth(base, 1)];
-    var tables = months.map(function (m) {
-      var y = parseInt(m.slice(0, 4), 10), mo = parseInt(m.slice(5, 7), 10);
-      return h('table', { class: 'mc' },
-        h('caption', null, h('a', { href: hashFor({ view: sched, date: m }) }, L.monthTitle(y, mo))),
-        h('thead', null, h('tr', null, L.DAY_ABBR.map(function (d) { return h('th', null, d); }))),
-        h('tbody', null, L.monthMatrix(y, mo).map(function (week) {
-          return h('tr', null, week.map(function (d) {
-            if (!d) { return h('td', null); }
-            var ds = m.slice(0, 8) + L.pad(d);
-            var cls = (ds === today ? 'today ' : '') + (ds === S.date ? 'sel' : '');
-            return h('td', null, h('a', { class: cls.trim(), href: hashFor({ view: sched, date: ds }) }, d));
-          }));
-        })));
-    });
-    var prev = h('a', { class: 'mcnav', title: 'Bulan sebelumnya', href: hashFor({ view: sched, date: L.shiftMonth(S.date, -1) }) }, '\u2039');
-    var next = h('a', { class: 'mcnav', title: 'Bulan berikutnya', href: hashFor({ view: sched, date: L.shiftMonth(S.date, 1) }) }, '\u203A');
-    box.replaceChildren.apply(box, [prev].concat(tables, [next]));
   }
 
   // ------------------------------------------------------------------ tabel acara (pencarian & laporan)

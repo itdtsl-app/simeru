@@ -56,24 +56,11 @@ assert.strictEqual(L.minutesFromOffset(22 * 3 + 5, 22, area), 8 * 60 + 30);
 assert.strictEqual(L.minutesFromOffset(99999, 22, area), 18 * 60 + 30);   // slot terakhir
 assert.strictEqual(L.minutesToTime(8 * 60 + 30), '08:30');
 
-// --- kalender mini (Nov 2026 mulai hari Minggu, Okt 2026 mulai hari Kamis, sesuai tampilan MRBS)
-let w = L.monthMatrix(2026, 11);
-assert.deepStrictEqual(w[0], [1, 2, 3, 4, 5, 6, 7]);
-assert.deepStrictEqual(w[4], [29, 30, null, null, null, null, null]);
-assert.strictEqual(w.length, 5);
-w = L.monthMatrix(2026, 10);
-assert.deepStrictEqual(w[0], [null, null, null, null, 1, 2, 3]);
-assert.deepStrictEqual(w[4], [25, 26, 27, 28, 29, 30, 31]);
-assert.strictEqual(L.monthMatrix(2026, 2).length, 4);                 // Feb 2026: tepat 4 minggu
-assert.strictEqual(L.monthMatrix(2028, 2).flat().filter(Boolean).length, 29);   // kabisat
-assert.strictEqual(L.monthTitle(2026, 11), 'November 2026');
+// --- awal/akhir bulan (rentang bawaan Laporan)
 assert.strictEqual(L.firstOfMonth('2026-11-27'), '2026-11-01');
 assert.strictEqual(L.lastOfMonth('2026-11-27'), '2026-11-30');
 assert.strictEqual(L.lastOfMonth('2028-02-10'), '2028-02-29');
-assert.strictEqual(L.shiftMonth('2026-01-31', 1), '2026-02-28');      // dibatasi akhir bulan
-assert.strictEqual(L.shiftMonth('2026-11-27', 1), '2026-12-27');
-assert.strictEqual(L.shiftMonth('2026-01-15', -1), '2025-12-15');
-assert.strictEqual(L.shiftMonth('2026-12-15', 2), '2027-02-15');
+assert.strictEqual(L.lastOfMonth('2026-12-05'), '2026-12-31');
 
 // --- pencarian
 assert.strictEqual(L.escapeLike('100%_a\\b'), '100\\%\\_a\\\\b');

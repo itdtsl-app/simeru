@@ -136,38 +136,12 @@
   }
 
 
-  // ---- kalender mini --------------------------------------------------------
-  var DAY_ABBR = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
-
-  // Matriks minggu (Minggu = kolom pertama). Sel berisi nomor hari atau null.
-  function monthMatrix(year, month) {
-    var lead = new Date(Date.UTC(year, month - 1, 1)).getUTCDay();
-    var days = new Date(Date.UTC(year, month, 0)).getUTCDate();
-    var cells = [];
-    var i;
-    for (i = 0; i < lead; i++) { cells.push(null); }
-    for (i = 1; i <= days; i++) { cells.push(i); }
-    while (cells.length % 7 !== 0) { cells.push(null); }
-    var weeks = [];
-    for (i = 0; i < cells.length; i += 7) { weeks.push(cells.slice(i, i + 7)); }
-    return weeks;
-  }
-
-  function monthTitle(year, month) { return MONTHS[month - 1] + ' ' + year; }
-
+  // ---- awal/akhir bulan (dipakai rentang bawaan Laporan) ---------------------
   function firstOfMonth(s) { return s.slice(0, 7) + '-01'; }
 
   function lastOfMonth(s) {
     var d = parseDate(s);
     return fmtDate(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)));
-  }
-
-  // geser n bulan; hari dibatasi ke akhir bulan tujuan (31 Jan + 1 bulan = 28/29 Feb)
-  function shiftMonth(s, n) {
-    var d = parseDate(s);
-    var y = d.getUTCFullYear(), m = d.getUTCMonth() + n;
-    var last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
-    return fmtDate(new Date(Date.UTC(y, m, Math.min(d.getUTCDate(), last))));
   }
 
   // ---- pencarian & laporan --------------------------------------------------
@@ -237,8 +211,8 @@
     longDate: longDate, shortDate: shortDate,
     sanitizeColor: sanitizeColor, contrastText: contrastText, entryColor: entryColor,
     layout: layout, slotCount: slotCount, minutesFromOffset: minutesFromOffset,
-    DAY_ABBR: DAY_ABBR, monthMatrix: monthMatrix, monthTitle: monthTitle, firstOfMonth: firstOfMonth,
-    lastOfMonth: lastOfMonth, shiftMonth: shiftMonth, escapeLike: escapeLike, clippedMinutes: clippedMinutes,
+    firstOfMonth: firstOfMonth,
+    lastOfMonth: lastOfMonth, escapeLike: escapeLike, clippedMinutes: clippedMinutes,
     formatHours: formatHours, summarizeByRoom: summarizeByRoom, csvCell: csvCell, csvLine: csvLine,
     PW_ALPHABET: PW_ALPHABET, genPassword: genPassword
   };

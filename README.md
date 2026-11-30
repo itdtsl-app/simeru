@@ -19,7 +19,6 @@ tests/                     -> uji otomatis (sh tests/run-all.sh)
 - **Login** (Supabase Auth). Siapa saja boleh melihat jadwal; hanya pengguna login yang boleh menambah; ubah/hapus hanya oleh pembuat atau admin.
 - **Menu admin "Kelola Area & Ruang"** (tombol muncul di header untuk admin): tambah, ubah, nonaktifkan/aktifkan, dan hapus area serta ruangan; pindahkan ruangan ke area lain; atur jam grid dan ukuran slot per area. Menghapus menampilkan jumlah jadwal yang ikut terhapus dan meminta ketik HAPUS bila ada jadwalnya.
 - **Menu atas bergaya MRBS**: Jadwal, Ruang, Laporan, kotak Cari, dan di sisi kanan (khusus admin) **Kelola Area & Ruang** dan **Pengguna**; blok pengguna di ujung kanan berisi nama, Keluar, dan Ganti password.
-- **Kalender 3 bulan** (bulan sebelumnya, terpilih, berikutnya) dengan hari ini berwarna merah muda dan tanggal terpilih ditandai; klik tanggal untuk pindah hari, panah untuk geser bulan. Di layar sempit hanya bulan terpilih yang tampil.
 - **Ruang**: daftar area dan ruangan beserta kapasitas dan keterangan, dengan tautan ke jadwalnya.
 - **Cari**: cari di judul, deskripsi, dan nama pembuat (default hanya acara yang belum lewat).
 - **Laporan**: pilih rentang tanggal, area, dan ruangan; ringkasan jumlah acara dan total jam per ruangan; rincian; unduh **CSV** (pemisah titik koma, cocok untuk Excel berbahasa Indonesia; sel yang diawali `=`, `+`, `-`, `@` dinetralkan agar tidak dieksekusi sebagai rumus).

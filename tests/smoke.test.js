@@ -60,10 +60,10 @@ const iso = (d, t) => L.toIso(d, t, '+07:00');
 function makeEnv(role, hash, opts) {
   opts = opts || {};
   const byId = {};
-  ['title', 'nav', 'userbox', 'toolbar', 'minical', 'msg', 'main', 'dlg'].forEach((id) => { byId[id] = new El(id === 'dlg' ? 'dialog' : 'div'); });
+  ['title', 'nav', 'userbox', 'toolbar', 'msg', 'main', 'dlg'].forEach((id) => { byId[id] = new El(id === 'dlg' ? 'dialog' : 'div'); });
   const document = {
     getElementById: (id) => byId[id] ||
-      ['nav', 'toolbar', 'minical', 'main', 'dlg', 'userbox'].flatMap((k) => find(byId[k], (e) => e.attrs.id === id))[0] || null,
+      ['nav', 'toolbar', 'main', 'dlg', 'userbox'].flatMap((k) => find(byId[k], (e) => e.attrs.id === id))[0] || null,
     createElement: (t) => new El(t), createTextNode: (t) => new Txt(t),
     addEventListener() {}, title: '', hidden: false
   };
@@ -186,7 +186,7 @@ async function scenarioUser() {
   assert.ok(!byId.userbox.textContent.includes('Kelola'), 'pengguna biasa tidak melihat menu admin');
   assert.ok(btn(byId.userbox, 'Ganti password'), 'tombol Ganti password');
   assert.ok(!find(byId.nav, (e) => e.tagName === 'A').some((a) => /Kelola|Pengguna/.test(a.textContent)), 'menu atas pengguna biasa tanpa item admin');
-  assert.ok(!/null|undefined|\[object/.test(byId.userbox.textContent + byId.toolbar.textContent + byId.main.textContent + byId.nav.textContent + byId.minical.textContent),
+  assert.ok(!/null|undefined|\[object/.test(byId.userbox.textContent + byId.toolbar.textContent + byId.main.textContent + byId.nav.textContent),
     'tidak ada teks "null"/"undefined"/"[object ...]" nyasar di halaman');
   assert.ok(byId.toolbar.textContent.includes('Live'), 'indikator live');
 
@@ -345,7 +345,11 @@ async function scenarioAdmin() {
 }
 
 
-async function scenarioMenuAndCalendar() {
+function document_has_calendar(byId) {
+  return ['nav', 'toolbar', 'main', 'userbox'].some((k) => find(byId[k], (e) => e.tagName === 'TABLE' && e.className === 'mc').length > 0);
+}
+
+async function scenarioMenu() {
   const { byId } = makeEnv('user');
   await wait(80);
   // menu atas
@@ -356,22 +360,11 @@ async function scenarioMenuAndCalendar() {
   assert.ok(find(byId.nav, (e) => e.tagName === 'INPUT' && e.attrs.name === 'q')[0], 'kotak Cari');
   assert.ok(byId.userbox.textContent.includes('Paul'));
 
-  // kalender 3 bulan: bulan sebelumnya, bulan ini, bulan berikutnya
-  const base = L.firstOfMonth(today);
-  const wanted = [L.shiftMonth(base, -1), base, L.shiftMonth(base, 1)].map((m) => L.monthTitle(+m.slice(0, 4), +m.slice(5, 7)));
-  const tables = find(byId.minical, (e) => e.tagName === 'TABLE');
-  assert.strictEqual(tables.length, 3, 'tiga kalender');
-  assert.deepStrictEqual(tables.map((t) => find(t, (e) => e.tagName === 'CAPTION')[0].textContent), wanted);
-  assert.deepStrictEqual(find(tables[1], (e) => e.tagName === 'TH').map((e) => e.textContent), ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab']);
-  // hari ini diberi penanda, tautan hari membawa tanggal yang benar
-  const todayLinks = find(byId.minical, (e) => e.tagName === 'A' && e.className.split(' ').includes('today'));
-  assert.strictEqual(todayLinks.length, 1);
-  assert.strictEqual(todayLinks[0].textContent, String(+today.slice(8)));
-  assert.ok(todayLinks[0].attrs.href.includes('date=' + today), todayLinks[0].attrs.href);
-  assert.strictEqual(find(byId.minical, (e) => e.tagName === 'A' && e.className.split(' ').includes('sel')).length, 1, 'tanggal terpilih ditandai');
-  const dayLinks = find(tables[1], (e) => e.tagName === 'A' && /^\d+$/.test(e.textContent));
-  assert.strictEqual(dayLinks.length, new Date(Date.UTC(+base.slice(0, 4), +base.slice(5, 7), 0)).getUTCDate(), 'semua hari bulan ini tampil');
-  assert.ok(find(byId.minical, (e) => e.className === 'mcnav').length === 2, 'panah bulan');
+  // kalender mini sudah dihapus: tidak ada elemen/tabel kalender di halaman
+  assert.ok(!document_has_calendar(byId), 'tidak ada kalender mini');
+  // navigasi tanggal tetap lewat tombol Kemarin / Hari ini / Besok dan kotak tanggal
+  assert.ok(btn(byId.toolbar, '\u2039 Kemarin') && btn(byId.toolbar, 'Hari ini') && btn(byId.toolbar, 'Besok \u203A'));
+  assert.ok(find(byId.toolbar, (e) => e.tagName === 'INPUT' && e.attrs.type === 'date').length === 1, 'kotak tanggal');
 
   // pencarian dari kotak Cari di menu atas
   const form = find(byId.nav, (e) => e.tagName === 'FORM')[0];
@@ -381,7 +374,7 @@ async function scenarioMenuAndCalendar() {
   assert.ok(byId.toolbar.textContent.includes('Hasil Pencarian'));
   assert.ok(byId.main.textContent.includes('hasil untuk "rapat"'), byId.main.textContent.slice(0, 120));
   assert.strictEqual(find(byId.main, (e) => e.className === 'row').length, 2, 'hasil digabung tanpa duplikat');
-  assert.ok(!/null|undefined|\[object/.test(byId.main.textContent + byId.nav.textContent + byId.minical.textContent));
+  assert.ok(!/null|undefined|\[object/.test(byId.main.textContent + byId.nav.textContent));
 }
 
 async function scenarioRooms() {
@@ -580,7 +573,7 @@ async function scenarioChangePassword() {
   await scenarioUser();
   await scenarioUserCannotOpenAdmin();
   await scenarioAdmin();
-  await scenarioMenuAndCalendar();
+  await scenarioMenu();
   await scenarioRooms();
   await scenarioReport();
   await scenarioUsers();
