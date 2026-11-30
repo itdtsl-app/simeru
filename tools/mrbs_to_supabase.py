@@ -7,10 +7,15 @@ Hasil (di folder --out):
   02_entries_0001.sql ... jadwal (dipecah per --rows-per-file baris)
   03_finish.sql           menyetel ulang sequence ID + menampilkan jumlah data
 
-Cara pakai:
-  pip install pymysql
-  python tools/mrbs_to_supabase.py --host localhost --user root --database mrbsnew --out sql_out
-  (password: tambahkan --password, atau set variabel lingkungan MRBS_DB_PASSWORD)
+Dua sumber data (pilih salah satu):
+
+  A) Langsung dari MySQL (butuh: pip install pymysql, dan komputer ini bisa menjangkau MySQL MRBS)
+     python tools/mrbs_to_supabase.py --host localhost --user root --database mrbsnew --out sql_out
+     (password: tambahkan --password, atau set variabel lingkungan MRBS_DB_PASSWORD)
+
+  B) Dari berkas CSV hasil ekspor phpMyAdmin (tanpa pymysql, tanpa akses MySQL)
+     Ekspor tiga tabel (mrbs_area, mrbs_room, mrbs_entry) sebagai CSV ke satu folder, lalu:
+     python tools/mrbs_to_supabase.py --csv-dir folder_csv --out sql_out
 
 Lalu impor berurutan ke Supabase. Untuk data besar (puluhan ribu baris) paling andal pakai psql:
   psql "<connection string dari Supabase > Connect>" -f sql_out/01_areas_rooms.sql
@@ -19,6 +24,7 @@ Lalu impor berurutan ke Supabase. Untuk data besar (puluhan ribu baris) paling a
 
 Aturan konversi:
   * ID area/ruangan/jadwal dipertahankan.
+  * kapasitas 0 (artinya "tidak diisi" di MRBS) menjadi kosong (NULL).
   * status MRBS: bit 0x04 (tentative) dan 0x02 (menunggu approval) -> tentative = true.  Bit private diabaikan.
   * type selain 'I'/'E' dijadikan 'I' (tema ini hanya memakai I dan E).
   * repeat_id MRBS -> series_id (UUID deterministik, jadi jadwal berulang tetap satu seri).
@@ -30,6 +36,7 @@ Aturan konversi:
     bandingkan jumlah di 03_finish.sql dengan jumlah yang dilaporkan skrip ini.
 """
 import argparse
+import csv
 import datetime
 import os
 import re
@@ -87,10 +94,11 @@ def areas_rooms_sql(areas, rooms):
     ordered = sorted(rooms, key=lambda r: (str(r.get("sort_key") or ""), str(r.get("room_name") or ""), r["id"]))
     for idx, r in enumerate(ordered):
         cap = r.get("capacity")
+        cap = int(cap) if cap not in (None, "") and int(cap) > 0 else None
         out.append(
             "INSERT INTO public.rooms (id, area_id, name, sort_order, capacity, description, disabled) VALUES "
             f"({r['id']}, {r['area_id']}, {lit(r.get('room_name') or '(tanpa nama)')}, {idx}, "
-            f"{lit(int(cap) if cap not in (None, '') else None)}, {lit(r.get('description') or None)}, "
+            f"{lit(cap)}, {lit(r.get('description') or None)}, "
             f"{lit(bool(r.get('disabled')))}) "
             "ON CONFLICT (id) DO UPDATE SET area_id = EXCLUDED.area_id, name = EXCLUDED.name, "
             "sort_order = EXCLUDED.sort_order, capacity = EXCLUDED.capacity, "
@@ -178,58 +186,139 @@ SELECT (SELECT COUNT(*) FROM public.areas)   AS areas,
 """
 
 
+INT_COLUMNS = {"id", "area_id", "room_id", "start_time", "end_time", "status", "repeat_id", "disabled",
+               "capacity", "resolution", "morningstarts", "morningstarts_minutes", "eveningends",
+               "eveningends_minutes", "enable_periods"}
+
+
+def to_int(v):
+    """'' / 'NULL' -> None, selain itu int. phpMyAdmin menulis NULL sebagai teks NULL."""
+    if v is None:
+        return None
+    v = str(v).strip()
+    if v == "" or v.upper() == "NULL":
+        return None
+    return int(float(v)) if re.fullmatch(r"-?\d+(\.0+)?", v) else int(v)
+
+
+def find_csv(folder, table):
+    """Cari berkas <awalan>area.csv / room.csv / entry.csv (mis. mrbs_area.csv atau area.csv)."""
+    names = [n for n in os.listdir(folder) if n.lower().endswith(".csv")]
+    hits = [n for n in names if re.fullmatch(r"(?:.*_)?%s\.csv" % table, n, re.IGNORECASE)]
+    if not hits:
+        sys.exit("Berkas CSV untuk tabel '%s' tidak ditemukan di %s (butuh mis. mrbs_%s.csv)" % (table, folder, table))
+    if len(hits) > 1:
+        sys.exit("Ada lebih dari satu berkas CSV untuk tabel '%s': %s" % (table, ", ".join(sorted(hits))))
+    return os.path.join(folder, hits[0])
+
+
+def read_csv_rows(path):
+    """Generator baris (dict) dari CSV phpMyAdmin. Pemisah koma atau titik koma dikenali otomatis."""
+    with open(path, "r", encoding="utf-8-sig", newline="") as f:
+        head = f.readline()
+        delim = ";" if head.count(";") > head.count(",") else ","
+        f.seek(0)
+        for row in csv.DictReader(f, delimiter=delim):
+            yield {k: (None if (v is None or v == "NULL") else v) for k, v in row.items() if k is not None}
+
+
+def normalize_row(row):
+    out = dict(row)
+    for k in INT_COLUMNS:
+        if k in out:
+            out[k] = to_int(out[k])
+    return out
+
+
+def load_csv_dir(folder):
+    """-> (areas, rooms, entries_iterator, has_color) dari folder berisi CSV ekspor phpMyAdmin."""
+    areas = [normalize_row(r) for r in read_csv_rows(find_csv(folder, "area"))]
+    rooms = [normalize_row(r) for r in read_csv_rows(find_csv(folder, "room"))]
+    entry_path = find_csv(folder, "entry")
+    with open(entry_path, "r", encoding="utf-8-sig", newline="") as f:
+        header = f.readline()
+    has_color = "color" in [h.strip().strip('"').lower() for h in re.split(r"[;,]", header)]
+    entries = (normalize_row(r) for r in read_csv_rows(entry_path))
+    return areas, rooms, entries, has_color
+
+
+def since_filter(rows, epoch):
+    for r in rows:
+        if r.get("end_time") is not None and r["end_time"] >= epoch:
+            yield r
+
+
 def main():
-    ap = argparse.ArgumentParser(description="Ekspor MRBS (MySQL) -> SQL Supabase")
+    ap = argparse.ArgumentParser(description="Ekspor MRBS (MySQL atau CSV phpMyAdmin) -> SQL Supabase")
+    ap.add_argument("--csv-dir", help="folder berisi mrbs_area.csv, mrbs_room.csv, mrbs_entry.csv (ekspor phpMyAdmin)")
     ap.add_argument("--host", default="localhost")
     ap.add_argument("--port", type=int, default=3306)
     ap.add_argument("--user", default="root")
     ap.add_argument("--password", default=os.environ.get("MRBS_DB_PASSWORD", ""))
-    ap.add_argument("--database", required=True)
+    ap.add_argument("--database", help="nama database MRBS (mode MySQL)")
     ap.add_argument("--prefix", default="mrbs_", help="awalan nama tabel MRBS (default mrbs_)")
     ap.add_argument("--out", default="sql_out")
     ap.add_argument("--from-date", help="hanya jadwal yang berakhir pada/setelah tanggal ini (YYYY-MM-DD)")
     ap.add_argument("--rows-per-file", type=int, default=10000)
     args = ap.parse_args()
+    if not args.csv_dir and not args.database:
+        ap.error("isi --csv-dir (mode CSV) atau --database (mode MySQL)")
 
-    if not re.fullmatch(r"[A-Za-z0-9_]*", args.prefix):
-        sys.exit("--prefix hanya boleh huruf, angka, dan underscore")
-    try:
-        import pymysql
-        import pymysql.cursors
-    except ImportError:
-        sys.exit("Pasang dulu: pip install pymysql")
-
-    os.makedirs(args.out, exist_ok=True)
-    conn = pymysql.connect(host=args.host, port=args.port, user=args.user, password=args.password,
-                           database=args.database, charset="utf8mb4", cursorclass=pymysql.cursors.DictCursor)
-    p = args.prefix
-    with conn.cursor() as cur:
-        cur.execute("SELECT * FROM `%sarea`" % p)
-        areas = cur.fetchall()
-        cur.execute("SELECT * FROM `%sroom`" % p)
-        rooms = cur.fetchall()
-        cur.execute("SHOW COLUMNS FROM `%sentry` LIKE 'color'" % p)
-        has_color = cur.fetchone() is not None
-
-    with open(os.path.join(args.out, "01_areas_rooms.sql"), "w", encoding="utf-8") as f:
-        f.write(areas_rooms_sql(areas, rooms))
-
-    where, params = "", ()
+    epoch = None
     if args.from_date:
         d = datetime.datetime.strptime(args.from_date, "%Y-%m-%d").replace(
             tzinfo=datetime.timezone(datetime.timedelta(hours=7)))
-        where, params = " WHERE end_time >= %s", (int(d.timestamp()),)
-    cols = "id, room_id, start_time, end_time, name, description, type, status, repeat_id, create_by"
-    if has_color:
-        cols += ", color"
-    stream = conn.cursor(pymysql.cursors.SSDictCursor)
-    stream.execute("SELECT %s FROM `%sentry`%s ORDER BY id" % (cols, p, where), params)
-    files, exported, skipped = write_entries(stream, {r["id"] for r in rooms}, has_color,
+        epoch = int(d.timestamp())
+
+    os.makedirs(args.out, exist_ok=True)
+    conn = stream = None
+    if args.csv_dir:
+        areas, rooms, entries, has_color = load_csv_dir(args.csv_dir)
+        if epoch is not None:
+            entries = since_filter(entries, epoch)
+    else:
+        if not re.fullmatch(r"[A-Za-z0-9_]*", args.prefix):
+            sys.exit("--prefix hanya boleh huruf, angka, dan underscore")
+        try:
+            import pymysql
+            import pymysql.cursors
+        except ImportError:
+            sys.exit("Pasang dulu: pip install pymysql   (atau pakai mode CSV: --csv-dir)")
+        conn = pymysql.connect(host=args.host, port=args.port, user=args.user, password=args.password,
+                               database=args.database, charset="utf8mb4", cursorclass=pymysql.cursors.DictCursor)
+        p = args.prefix
+        with conn.cursor() as cur:
+            cur.execute("SELECT * FROM `%sarea`" % p)
+            areas = cur.fetchall()
+            cur.execute("SELECT * FROM `%sroom`" % p)
+            rooms = cur.fetchall()
+            cur.execute("SHOW COLUMNS FROM `%sentry` LIKE 'color'" % p)
+            has_color = cur.fetchone() is not None
+        where, params = ("", ())
+        if epoch is not None:
+            where, params = " WHERE end_time >= %s", (epoch,)
+        cols = "id, room_id, start_time, end_time, name, description, type, status, repeat_id, create_by"
+        if has_color:
+            cols += ", color"
+        stream = conn.cursor(pymysql.cursors.SSDictCursor)
+        stream.execute("SELECT %s FROM `%sentry`%s ORDER BY id" % (cols, p, where), params)
+        entries = stream
+
+    periods = [a.get("area_name") for a in areas if a.get("enable_periods")]
+    if periods:
+        print("PERINGATAN: area berikut memakai mode 'periods' MRBS (bukan jam), waktunya tidak bisa "
+              "diimpor dengan benar: %s" % ", ".join(str(x) for x in periods))
+
+    with open(os.path.join(args.out, "01_areas_rooms.sql"), "w", encoding="utf-8") as f:
+        f.write(areas_rooms_sql(areas, rooms))
+    files, exported, skipped = write_entries(entries, {r["id"] for r in rooms}, has_color,
                                              args.out, args.rows_per_file)
-    stream.close()
+    if stream is not None:
+        stream.close()
+    if conn is not None:
+        conn.close()
     with open(os.path.join(args.out, "03_finish.sql"), "w", encoding="utf-8") as f:
         f.write(FINISH_SQL)
-    conn.close()
 
     print("Area      : %d" % len(areas))
     print("Ruangan   : %d" % len(rooms))
