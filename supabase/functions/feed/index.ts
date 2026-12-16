@@ -9,6 +9,8 @@
 //   supabase functions deploy feed --no-verify-jwt
 // Variabel opsional (supabase secrets set ...):  SITE_URL, TZ_OFFSET, APP_TITLE
 //
+// Jadwal berstatus "pending" ikut tampil (karena memblokir ruangan) dan diberi tanda; yang "rejected" disembunyikan.
+//   Butuh supabase/approval.sql (kolom approval_status) sudah dijalankan.
 // Data dibaca dengan anon key, jadi tunduk pada RLS: bila policy "entries_read" dibatasi
 // hanya untuk pengguna login, feed ini ikut kosong.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
@@ -76,7 +78,8 @@ export async function handler(req: Request): Promise<Response> {
 
   const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!);
   let q = sb.from("events")
-    .select("id,name,description,type,color,tentative,start_time,end_time,room_id,room_name,area_id,area_name,created_by_name")
+    .select("id,name,description,type,color,tentative,approval_status,start_time,end_time,room_id,room_name,area_id,area_name,created_by_name")
+    .neq("approval_status", "rejected")            // jadwal yang ditolak tidak ditampilkan
     .lt("start_time", dayEnd).gt("end_time", dayStart)
     .order("start_time").limit(1000);
   if (areaId > 0) q = q.eq("area_id", areaId);
@@ -100,6 +103,7 @@ export async function handler(req: Request): Promise<Response> {
       room: e.room_name, room_id: e.room_id,
       area: e.area_name, area_id: e.area_id,
       type: e.type, color: e.color, tentative: e.tentative,
+      approval_status: e.approval_status ?? "approved",
       created_by: e.created_by_name ?? "",
       url: SITE_URL + "#view=list&date=" + date + "&area=" + e.area_id,
     };
@@ -120,7 +124,7 @@ export async function handler(req: Request): Promise<Response> {
       (e.created_by ? "<br>Dibuat oleh: " + esc(e.created_by) : "") + "</p>" +
       (e.description ? "<p>" + esc(e.description).replace(/\n/g, "<br>") + "</p>" : "");
     return "    <item>\n" +
-      "      <title>" + esc(e.start_time + "-" + e.end_time + "  " + e.title + "  @ " + e.room + (e.tentative ? " (Tentatif)" : "")) + "</title>\n" +
+      "      <title>" + esc(e.start_time + "-" + e.end_time + "  " + e.title + "  @ " + e.room + (e.tentative ? " (Tentatif)" : "") + (e.approval_status === "pending" ? " (Menunggu persetujuan)" : "")) + "</title>\n" +
       "      <link>" + esc(e.url) + "</link>\n" +
       "      <guid isPermaLink=\"false\">" + esc("simeru-" + e.id + "-" + e.start) + "</guid>\n" +
       "      <pubDate>" + new Date(e.start).toUTCString() + "</pubDate>\n" +

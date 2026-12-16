@@ -111,3 +111,13 @@ table.list tfoot th { background: #d1d9de; color: #0B263B; }
 .navsearch { font-size: 15px; }
 .mainnav .navitem.push { margin-left: auto; }
 button.linkbtn { font-size: 13px; }
+
+/* ---- persetujuan (approval) ---- */
+/* Menunggu: garis putus-putus tebal gelap + arsir berlawanan arah, agar berbeda dari "tentatif" (garis tipis, arsir 45deg) */
+.entry.pending { border: 2px dashed #0B263B; padding: 1px 3px;
+                 background-image: repeating-linear-gradient(-45deg, #ffffffb3 0 8px, transparent 8px 16px); }
+.tag.pending { background: #ffe9a8; }
+.tag.rejected { background: #f5c6c0; }
+.mainnav .navitem .badge { margin-left: 8px; min-width: 20px; padding: 1px 6px; border-radius: 10px;
+                           background: #ff0066; color: #fff; font-size: 12px; font-weight: bold; text-align: center; }
+.apnote { background: #fff7e0; border: 1px solid #e6cf8a; border-radius: 4px; padding: 8px 10px; margin-bottom: 10px; }

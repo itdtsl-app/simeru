@@ -5,6 +5,7 @@ Versi baru SIMERU (jadwal ruangan): **web statis** di github.io, **Supabase** un
 ```
 web/                       -> situs statis (index.html, app.js, lib.js, style.css, config.js)
 supabase/schema.sql        -> tabel, aturan keamanan (RLS), anti-bentrok, fungsi buat jadwal, realtime
+supabase/approval.sql      -> alur approval (persetujuan) per area/ruang; jalankan SETELAH schema.sql
 supabase/functions/feed/   -> feed RSS/JSON (pengganti rss.php)
 tools/mrbs_to_supabase.py  -> pindahkan data lama dari MySQL MRBS
 tests/                     -> uji otomatis (sh tests/run-all.sh)
@@ -27,13 +28,24 @@ tests/                     -> uji otomatis (sh tests/run-all.sh)
 - Alamat bisa dibagikan, misalnya `.../#view=list&date=2026-11-26&area=1`.
 
 ## Yang BELUM ada dibanding MRBS lama
-Tampilan Minggu dan Bulan, alur approval, email notifikasi/pengingat, pembuatan akun dari dalam aplikasi (akun baru tetap dibuat lewat **Authentication > Users** di Supabase), ubah seluruh seri sekaligus, import akun pengguna lama.
+Tampilan Minggu dan Bulan, email notifikasi (status approval hanya terlihat di aplikasi, tidak dikirim lewat email)/pengingat, pembuatan akun dari dalam aplikasi (akun baru tetap dibuat lewat **Authentication > Users** di Supabase), ubah seluruh seri sekaligus, import akun pengguna lama.
+
+## Alur approval (persetujuan)
+Area atau ruangan bisa diwajibkan persetujuan; jadwal baru di sana berstatus **Menunggu** sampai penyetuju memutuskan.
+
+- **Mengatur** (admin, menu **Kelola Area & Ruang**): centang *Wajib persetujuan* pada area. Setiap ruangan bisa *Ikut area*, *Wajib*, atau *Tanpa persetujuan* (menimpa area). Tombol **Penyetuju** pada area atau ruangan menentukan siapa yang memutuskan. Penyetuju area berlaku untuk semua ruangan di areanya; admin selalu bisa memutuskan semuanya.
+- **Memesan**: bila ruangan wajib persetujuan dan Anda bukan penyetujunya, form memberi tahu bahwa jadwal akan *Menunggu*. Jadwal yang menunggu **tetap memblokir slot** (tampil berarsir dengan garis putus-putus tebal), jadi tidak bisa diperebutkan. Penyetuju dan admin langsung *Disetujui*.
+- **Memutuskan**: menu **Persetujuan** menampilkan antrean (dengan lencana jumlah) dan tombol *Setujui* / *Tolak*. Penolakan wajib beralasan. Jadwal berulang diputuskan sekaligus satu seri (bisa dipilih hanya satu). Jadwal ditolak tidak lagi memblokir slot dan tidak tampil di grid, daftar, pencarian, dan feed.
+- **Pemesan** melihat status dan alasan penolakan di bagian *Pengajuan saya*. Mengubah ruangan, waktu, atau isi jadwal yang sudah disetujui mengajukannya kembali (warna dan tentatif tidak dihitung). Menyimpan ulang jadwal yang ditolak juga mengajukannya kembali.
+- **Keamanan**: status ditentukan *trigger* di database, bukan aplikasi, sehingga tidak bisa dipalsukan lewat API. Alasan keputusan disimpan di tabel terpisah (`approval_notes`) yang hanya terbaca pemesan dan penyetuju, karena data jadwal sendiri terbaca publik. Jadwal berstatus Menunggu ikut terlihat publik (nama acara), sama seperti jadwal lain.
+- **Laporan** bawaannya hanya menghitung jadwal yang disetujui; bisa diubah lewat pilihan *Status*, dan CSV memuat kolom *Persetujuan*.
+- **Impor MRBS**: `tools/mrbs_to_supabase.py` belum diubah; jadwal MRBS yang "menunggu approval" masuk sebagai *Disetujui + tentatif*, seperti sebelumnya.
 
 ## Pasang, langkah demi langkah
 
 ### 1. Supabase
 1. Buat proyek di <https://supabase.com> (pilih region terdekat, mis. Singapore).
-2. **SQL Editor** -> tempel isi `supabase/schema.sql` -> **Run**.
+2. **SQL Editor** -> tempel isi `supabase/schema.sql` -> **Run**. Lalu tempel dan **Run** `supabase/approval.sql` (alur persetujuan; aman diulang, dan jadwal lama otomatis berstatus disetujui). Jalankan `approval.sql` **sebelum** memasang ulang Edge Function `feed`, karena feed membaca kolom barunya.
 3. **Authentication > Providers > Email**: matikan *Allow new users to sign up* (disarankan). Buat akun lewat **Authentication > Users > Add user** (centang *Auto Confirm*).
 4. Jadikan diri Anda admin (SQL Editor):
    ```sql
@@ -119,5 +131,5 @@ grant execute on function public.is_admin() to service_role;
 - Cek batas paket gratis di halaman harga Supabase, termasuk **penghentian otomatis proyek yang tidak aktif** dan batas koneksi Realtime. Proyek yang dipakai harian umumnya aman, tetapi cadangkan data secara berkala.
 
 ## Status pengujian
-Uji otomatis lulus (`sh tests/run-all.sh`): fungsi tanggal/zona waktu/warna/tata letak, alur aplikasi (render grid, warna kustom, hak ubah/hapus, simpan lewat RPC, tampilan daftar) memakai DOM dan klien Supabase tiruan, Edge Function feed, dan konversi data migrasi.
-**Belum diuji terhadap proyek Supabase yang sebenarnya**: `schema.sql` (terutama fungsi `create_booking`, RLS, realtime) dan Edge Function belum dijalankan di PostgreSQL/Deno asli. Uji dulu di proyek Supabase percobaan: buat jadwal, jadwal berulang, jadwal bentrok, ubah, hapus, lalu coba dari dua browser untuk memastikan update realtime.
+Uji otomatis lulus (`sh tests/run-all.sh`): fungsi tanggal/zona waktu/warna/tata letak, aturan wewenang approval, alur aplikasi (render grid, warna kustom, hak ubah/hapus, simpan lewat RPC, tampilan daftar, antrean dan keputusan approval, kelola penyetuju) memakai DOM dan klien Supabase tiruan, Edge Function feed, dan konversi data migrasi.
+**Belum diuji terhadap proyek Supabase yang sebenarnya**: `schema.sql` dan `approval.sql` (terutama trigger status, fungsi `decide_booking`, `create_booking`, RLS, realtime) dan Edge Function belum dijalankan di PostgreSQL/Deno asli. Uji dulu di proyek Supabase percobaan: buat jadwal, jadwal berulang, jadwal bentrok, ubah, hapus, lalu coba dari dua browser untuk memastikan update realtime. Khusus approval, uji dengan tiga akun (pemesan, penyetuju, admin): pesan di ruangan wajib-persetujuan, setujui dan tolak dari akun penyetuju, pastikan penyetuju area lain **tidak** bisa memutuskan, dan coba `insert` langsung dengan `approval_status: 'approved'` dari akun pemesan (harus tetap *pending*).
