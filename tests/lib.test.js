@@ -117,4 +117,32 @@ assert.ok(!/[0O1lI]/.test(L.PW_ALPHABET), 'tanpa karakter yang mudah tertukar');
   assert.strictEqual(seen.size, 200, 'password berbeda setiap kali');
 }
 
+// --- persetujuan (approval)
+{
+  const area = (on) => ({ id: 1, approval_enabled: on });
+  // ruangan null/undefined = ikut area; nilai eksplisit menimpa area
+  assert.strictEqual(L.needsApproval({ id: 10, approval_enabled: null }, area(true)), true);
+  assert.strictEqual(L.needsApproval({ id: 10 }, area(true)), true, 'kolom belum ada = ikut area');
+  assert.strictEqual(L.needsApproval({ id: 10, approval_enabled: null }, area(false)), false);
+  assert.strictEqual(L.needsApproval({ id: 10, approval_enabled: false }, area(true)), false, 'ruangan boleh dikecualikan');
+  assert.strictEqual(L.needsApproval({ id: 10, approval_enabled: true }, area(false)), true, 'ruangan boleh diwajibkan sendiri');
+  assert.strictEqual(L.needsApproval(null, null), false);
+
+  // wewenang: admin semua; penyetuju area untuk semua ruangan di areanya; penyetuju ruangan hanya ruangannya
+  assert.strictEqual(L.canApproveRoom(true, [], 10, 1), true);
+  assert.strictEqual(L.canApproveRoom(false, [], 10, 1), false);
+  assert.strictEqual(L.canApproveRoom(false, null, 10, 1), false);
+  assert.strictEqual(L.canApproveRoom(false, [{ area_id: 1, room_id: null }], 10, 1), true);
+  assert.strictEqual(L.canApproveRoom(false, [{ area_id: 1, room_id: null }], 20, 2), false, 'area lain tidak ikut');
+  assert.strictEqual(L.canApproveRoom(false, [{ area_id: null, room_id: 10 }], 10, 1), true);
+  assert.strictEqual(L.canApproveRoom(false, [{ area_id: null, room_id: 11 }], 10, 1), false, 'ruangan lain tidak ikut');
+
+  // jadwal lama tanpa kolom status dianggap disetujui; nilai asing tidak lolos
+  assert.strictEqual(L.approvalStatus({}), 'approved');
+  assert.strictEqual(L.approvalStatus({ approval_status: 'pending' }), 'pending');
+  assert.strictEqual(L.approvalStatus({ approval_status: 'rejected' }), 'rejected');
+  assert.strictEqual(L.approvalStatus({ approval_status: 'hack' }), 'approved');
+  assert.deepStrictEqual(Object.keys(L.APPROVAL_LABELS), ['approved', 'pending', 'rejected']);
+}
+
 console.log('lib.test.js: semua tes lulus');

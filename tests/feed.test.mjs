@@ -12,10 +12,10 @@ const tmp = path.join(os.tmpdir(), 'feed_under_test.ts');
 fs.writeFileSync(tmp, src);
 
 const rows = [
-  { id: 7, name: 'Rapat <Koordinasi> & Evaluasi', description: 'baris 1\nbaris 2 ]]> akhir', type: 'I', color: null, tentative: false,
+  { id: 7, name: 'Rapat <Koordinasi> & Evaluasi', description: 'baris 1\nbaris 2 ]]> akhir', type: 'I', color: null, tentative: false, approval_status: 'approved',
     start_time: '2026-11-26T01:30:00+00:00', end_time: '2026-11-26T04:00:00+00:00',   // 08:30-11:00 WIB
     room_id: 10, room_name: 'Ruang Sidang Lantai 2', area_id: 1, area_name: 'Ruang Pertemuan', created_by_name: 'paul' },
-  { id: 8, name: 'Lintas hari', description: null, type: 'E', color: '#ff9999', tentative: true,
+  { id: 8, name: 'Lintas hari', description: null, type: 'E', color: '#ff9999', tentative: true, approval_status: 'pending',
     start_time: '2026-11-26T15:00:00+00:00', end_time: '2026-11-27T03:00:00+00:00',   // 22:00 WIB -> besok 10:00
     room_id: 11, room_name: 'Ruang B', area_id: 1, area_name: 'Ruang Pertemuan', created_by_name: null }
 ];
@@ -25,6 +25,7 @@ globalThis.__createClient = () => ({
     const q = {
       select() { return q; }, lt(c, v) { lastFilters.push(['lt', c, v]); return q; }, gt(c, v) { lastFilters.push(['gt', c, v]); return q; },
       order() { return q; }, limit() { return q; }, eq(c, v) { lastFilters.push(['eq', c, v]); return q; },
+      neq(c, v) { lastFilters.push(['neq', c, v]); return q; },
       then: (ok, ko) => Promise.resolve({ data: rows, error: null }).then(ok, ko)
     };
     return q;
@@ -55,6 +56,10 @@ assert.strictEqual(j.events[0].url, 'https://user.github.io/simeru/#view=list&da
 assert.ok(lastFilters.some(([op, c, v]) => op === 'lt' && c === 'start_time' && v === '2026-11-27T00:00:00+07:00'));
 assert.ok(lastFilters.some(([op, c, v]) => op === 'gt' && c === 'end_time' && v === '2026-11-26T00:00:00+07:00'));
 assert.ok(lastFilters.some(([op, c, v]) => op === 'eq' && c === 'area_id' && v === 1));
+// jadwal yang ditolak disembunyikan di database; yang menunggu tetap tampil dan diberi status
+assert.ok(lastFilters.some(([op, c, v]) => op === 'neq' && c === 'approval_status' && v === 'rejected'));
+assert.strictEqual(j.events[0].approval_status, 'approved');
+assert.strictEqual(j.events[1].approval_status, 'pending');
 
 // --- RSS
 res = await handler(new Request('https://x/feed?date=2026-11-26'));
@@ -63,6 +68,8 @@ const xml = await res.text();
 assert.ok(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
 assert.ok(xml.includes('<title>08:30-11:00  Rapat &lt;Koordinasi&gt; &amp; Evaluasi  @ Ruang Sidang Lantai 2</title>'));
 assert.ok(xml.includes('(Tentatif)'));
+assert.ok(xml.includes('(Menunggu persetujuan)'), 'jadwal pending diberi tanda di RSS');
+assert.strictEqual((xml.match(/Menunggu persetujuan/g) || []).length, 1, 'yang disetujui tidak diberi tanda');
 assert.strictEqual((xml.match(/<item>/g) || []).length, 2);
 assert.ok(xml.includes(']]&gt;'), 'deskripsi di-escape');
 assert.strictEqual((xml.match(/\]\]>/g) || []).length, 2, 'hanya penutup CDATA asli (satu per item) yang berisi "]]>"');

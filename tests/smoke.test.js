@@ -72,8 +72,8 @@ function makeEnv(role, hash, opts) {
     rooms: [{ id: 10, area_id: 1, name: 'Ruang A', capacity: 6, description: null, sort_order: 0, disabled: false },
             { id: 11, area_id: 1, name: 'Ruang B', capacity: 10, description: 'Lt. 2', sort_order: 1, disabled: false }],
     entries: [
-      { id: 1, room_id: 10, start_time: iso(today, '08:30'), end_time: iso(today, '11:00'), name: 'Rapat Koordinasi', description: 'tes', type: 'I', color: '#ff9999', tentative: false, created_by: 'u1', created_by_name: 'paul', series_id: null },
-      { id: 2, room_id: 11, start_time: iso(today, '13:00'), end_time: iso(today, '14:30'), name: 'Kuliah', description: null, type: 'E', color: null, tentative: true, created_by: 'u2', created_by_name: 'lain', series_id: 'abc' }
+      { id: 1, room_id: 10, start_time: iso(today, '08:30'), end_time: iso(today, '11:00'), name: 'Rapat Koordinasi', description: 'tes', type: 'I', color: '#ff9999', tentative: false, approval_status: 'approved', created_by: 'u1', created_by_name: 'paul', series_id: null },
+      { id: 2, room_id: 11, start_time: iso(today, '13:00'), end_time: iso(today, '14:30'), name: 'Kuliah', description: null, type: 'E', color: null, tentative: true, approval_status: 'approved', created_by: 'u2', created_by_name: 'lain', series_id: 'abc' }
     ],
     events: [],
     users: [
@@ -81,10 +81,17 @@ function makeEnv(role, hash, opts) {
       { id: 'u9', email: 'x@y.z', display_name: 'Budi', role: 'user', created_at: '2026-10-02T00:00:00Z', last_sign_in_at: null, disabled: false },
       { id: 'u7', email: 'lama@y.z', display_name: 'Lama', role: 'user', created_at: '2026-10-03T00:00:00Z', last_sign_in_at: null, disabled: true }
     ],
-    entryCount: 0
+    entryCount: 0,
+    approvers: (opts.scopes || []).map((sc, i) => Object.assign({ id: i + 1, user_id: 'u1', area_id: null, room_id: null }, sc)),
+    profiles: [{ id: 'u1', display_name: 'Paul', role: 'admin' }, { id: 'u9', display_name: 'Budi', role: 'user' }],
+    approval_notes: opts.notes || []
   };
+  if (opts.areaApproval) { DATA.areas[0].approval_enabled = true; }
+  if (opts.roomApproval) { DATA.rooms.forEach((r) => { if (r.id in opts.roomApproval) r.approval_enabled = opts.roomApproval[r.id]; }); }
+  if (opts.extraApprovers) { DATA.approvers.push(...opts.extraApprovers); }
+  if (opts.extraEntries) { DATA.entries.push(...opts.extraEntries); }
   DATA.events = DATA.entries.map((e) => Object.assign({ room_name: 'Ruang', area_name: 'Area', area_id: 1 }, e));
-  const calls = { rpc: [], ops: [], fn: [], auth: [] };
+  const calls = { rpc: [], ops: [], fn: [], auth: [], selects: [] };
   function qb(table) {
     const st = { table, op: 'select', values: null, filters: [], head: false };
     const q = {
@@ -94,16 +101,24 @@ function makeEnv(role, hash, opts) {
       delete() { st.op = 'delete'; return q; },
       eq(c, v) { st.filters.push(['eq', c, v]); return q; },
       in(c, v) { st.filters.push(['in', c, v]); return q; },
-      lt() { return q; }, gt() { return q; }, gte() { return q; }, order() { return q; },
+      neq(c, v) { st.filters.push(['neq', c, v]); return q; },
+      lt() { return q; }, gt() { return q; }, gte() { return q; }, lte() { return q; }, order() { return q; },
       ilike() { return q; }, limit() { return q; }, range() { return q; },
       maybeSingle: () => Promise.resolve({ data: { display_name: 'Paul', role }, error: null }),
       then(ok, ko) {
         let res;
         if (st.op === 'select') {
-          res = st.head ? { data: null, count: DATA.entryCount, error: null } : { data: DATA[table] || [], error: null };
+          calls.selects.push({ table, filters: st.filters.map((f) => f.slice()) });
+          const rows = (DATA[table] || []).filter((r) => st.filters.every(([op, c, v]) =>
+            op === 'eq' ? r[c] === v : op === 'neq' ? r[c] !== v : op === 'in' ? v.includes(r[c]) : true));
+          const pendingCount = st.filters.some((f) => f[0] === 'eq' && f[1] === 'approval_status' && f[2] === 'pending');
+          res = st.head
+            ? { data: null, count: pendingCount ? rows.length : DATA.entryCount, error: null }
+            : { data: rows, error: null };
+          if (opts.entriesError && !st.head && (table === 'entries' || table === 'events')) { res = { data: null, error: opts.entriesError }; }
         } else {
           calls.ops.push(st);
-          res = { data: [{ id: 99 }], error: null };
+          res = { data: [opts.updateReturn || { id: 99 }], error: null };
         }
         return Promise.resolve(res).then(ok, ko);
       }
@@ -120,7 +135,11 @@ function makeEnv(role, hash, opts) {
           : { data: DATA.users, error: null });
       }
       if (name === 'set_user_role') { return Promise.resolve({ data: null, error: null }); }
-      return Promise.resolve({ data: { created: 1, skipped: [] }, error: null });
+      if (name === 'decide_booking') {
+        if (opts.decideError) { return Promise.resolve({ data: null, error: { message: opts.decideError } }); }
+        return Promise.resolve({ data: opts.decideResult || { updated: args.p_ids.length, denied: 0, conflicts: 0 }, error: null });
+      }
+      return Promise.resolve({ data: opts.createResult || { created: 1, skipped: [] }, error: null });
     },
     auth: {
       getSession: () => Promise.resolve({ data: { session: { user: { id: 'u1', email: 'a@b.c' } } } }),
@@ -241,8 +260,8 @@ async function scenarioAdmin() {
   assert.ok(first.byId.userbox.textContent.includes('(admin)'));
   const navKids = first.byId.nav.children.filter((c) => c.nodeType === 1);
   assert.deepStrictEqual(navKids.map((k) => k.tagName === 'FORM' ? 'CARI' : k.textContent),
-    ['Jadwal', 'Ruang', 'Laporan', 'CARI', 'Kelola Area & Ruang', 'Pengguna'], 'urutan menu atas untuk admin');
-  const manage = navKids[4], usersLink = navKids[5];
+    ['Jadwal', 'Ruang', 'Persetujuan', 'Laporan', 'CARI', 'Kelola Area & Ruang', 'Pengguna'], 'urutan menu atas untuk admin');
+  const manage = navKids[5], usersLink = navKids[6];
   assert.ok(manage.attrs.href.startsWith('#view=admin') && manage.className.includes('push'), 'dorong ke kanan');
   assert.ok(usersLink.attrs.href.startsWith('#view=users'));
   assert.ok(!first.byId.userbox.textContent.includes('Kelola') && !first.byId.userbox.textContent.includes('Daftar pengguna'),
@@ -275,7 +294,7 @@ async function scenarioAdmin() {
   assert.strictEqual(calls.ops.length, 1);
   assert.strictEqual(calls.ops[0].table, 'areas');
   assert.strictEqual(calls.ops[0].op, 'insert');
-  assert.deepStrictEqual(plain(calls.ops[0].values), { name: 'Area Baru', sort_order: 1, start_hour: 8, end_hour: 17, slot_minutes: 30 });
+  assert.deepStrictEqual(plain(calls.ops[0].values), { name: 'Area Baru', sort_order: 1, start_hour: 8, end_hour: 17, slot_minutes: 30, approval_enabled: false });
   assert.ok(!byId.dlg.open, 'dialog tertutup');
   assert.ok(byId.msg.textContent.includes('Area ditambahkan') && !byId.msg.hidden, 'pesan sukses tidak terhapus oleh muat ulang data');
 
@@ -290,7 +309,7 @@ async function scenarioAdmin() {
   const roomOp = calls.ops[1];
   assert.strictEqual(roomOp.table, 'rooms');
   assert.strictEqual(roomOp.op, 'insert');
-  assert.deepStrictEqual(plain(roomOp.values), { area_id: 1, name: 'Ruang Baru', capacity: 12, description: 'Lantai 3', sort_order: 2 });
+  assert.deepStrictEqual(plain(roomOp.values), { area_id: 1, name: 'Ruang Baru', capacity: 12, description: 'Lantai 3', sort_order: 2, approval_enabled: null });
 
   // nama kosong ditolak; kapasitas kosong -> null
   await btn(byId.main, '+ Tambah ruang').fire('click');
@@ -354,9 +373,10 @@ async function scenarioMenu() {
   await wait(80);
   // menu atas
   const navLinks = find(byId.nav, (e) => e.tagName === 'A').map((a) => [a.textContent, a.attrs.href]);
-  assert.deepStrictEqual(navLinks.map((x) => x[0]), ['Jadwal', 'Ruang', 'Laporan']);
+  assert.deepStrictEqual(navLinks.map((x) => x[0]), ['Jadwal', 'Ruang', 'Persetujuan', 'Laporan']);
   assert.ok(navLinks[1][1].startsWith('#view=rooms'), 'tautan Ruang');
-  assert.ok(navLinks[2][1].startsWith('#view=report'), 'tautan Laporan');
+  assert.ok(navLinks[2][1].startsWith('#view=approvals'), 'tautan Persetujuan');
+  assert.ok(navLinks[3][1].startsWith('#view=report'), 'tautan Laporan');
   assert.ok(find(byId.nav, (e) => e.tagName === 'INPUT' && e.attrs.name === 'q')[0], 'kotak Cari');
   assert.ok(byId.userbox.textContent.includes('Paul'));
 
@@ -569,6 +589,266 @@ async function scenarioChangePassword() {
 }
 
 
+// ======================================================================
+//  ALUR APPROVAL
+// ======================================================================
+const at = (h1, h2) => ({ start_time: iso(today, h1), end_time: iso(today, h2) });
+const entry = (o) => Object.assign({ description: null, type: 'I', color: null, tentative: false, series_id: null,
+  approval_status: 'approved', created_by: 'u2', created_by_name: 'Citra' }, o);
+
+async function scenarioApprovalRequester() {
+  // area wajib persetujuan; pemesan biasa (u1). Ada jadwal menunggu milik orang lain, dan yang ditolak.
+  const extra = [
+    entry({ id: 3, room_id: 10, name: 'Seminar Menunggu', approval_status: 'pending', ...at('15:00', '16:00') }),
+    entry({ id: 5, room_id: 11, name: 'Rapat Ditolak Orang Lain', approval_status: 'rejected', ...at('09:00', '10:00') }),
+    entry({ id: 6, room_id: 10, name: 'Milik Saya Menunggu', approval_status: 'pending', created_by: 'u1', created_by_name: 'Paul', ...at('17:00', '18:00') }),
+    entry({ id: 7, room_id: 11, name: 'Milik Saya Ditolak', approval_status: 'rejected', created_by: 'u1', created_by_name: 'Paul', ...at('11:00', '12:00') })
+  ];
+  const { byId, calls } = makeEnv('user', '', { areaApproval: true, extraEntries: extra,
+    notes: [{ entry_id: 7, note: 'Bentrok dengan acara fakultas' }],
+    createResult: { created: 1, pending: 1, skipped: [] } });
+  await wait(80);
+
+  // grid: yang ditolak disembunyikan, yang menunggu tampil dengan penanda
+  const blocks = find(byId.main, (e) => e.className.startsWith('entry'));
+  const names = blocks.map((b) => find(b, (x) => x.className === 'etitle')[0].textContent);
+  assert.ok(!names.includes('Rapat Ditolak Orang Lain') && !names.includes('Milik Saya Ditolak'), 'jadwal ditolak tidak tampil di grid: ' + names);
+  const pend = blocks.filter((b) => b.className.includes('pending'));
+  assert.strictEqual(pend.length, 2, 'dua jadwal menunggu bertanda pending');
+  assert.ok(pend[0].attrs.title.includes('menunggu persetujuan'));
+  assert.ok(find(pend[0], (x) => x.className === 'etime')[0].textContent.includes('Menunggu'));
+  assert.ok(!blocks.filter((b) => !b.className.includes('pending')).some((b) => (b.attrs.title || '').includes('menunggu')), 'yang disetujui tidak ditandai');
+
+  // bukan penyetuju: tidak ada lencana, tidak ada tombol keputusan
+  assert.ok(find(byId.nav, (x) => x.className === 'badge').length === 0, 'pemesan biasa tanpa lencana');
+  await pend[0].fire('click');
+  let texts = find(byId.dlg, (e) => e.tagName === 'BUTTON').map((b) => b.textContent);
+  assert.ok(!texts.includes('Setujui') && !texts.includes('Tolak'), 'pemesan biasa tidak boleh memutuskan: ' + texts);
+  assert.ok(byId.dlg.textContent.includes('Menunggu persetujuan'));
+
+  // form: pemberitahuan muncul untuk ruangan wajib-persetujuan
+  await btn(byId.toolbar, '+ Tambah jadwal').fire('click');
+  const form = find(byId.dlg, (e) => e.tagName === 'FORM')[0];
+  const note = find(form, (e) => e.className === 'apnote')[0];
+  assert.strictEqual(note.hidden, false, 'pemberitahuan tampil');
+  assert.ok(note.textContent.includes('Perlu persetujuan: Ruang A') && note.textContent.includes('Menunggu'), note.textContent);
+  find(form, (e) => e.tagName === 'INPUT' && e.attrs.type === 'text')[0].value = 'Rapat Baru';
+  await form.fire('submit');
+  await wait(30);
+  const call = calls.rpc.filter((r) => r.name === 'create_booking');
+  assert.strictEqual(call.length, 1);
+  assert.ok(byId.msg.textContent.includes('1 di antaranya menunggu persetujuan'), byId.msg.textContent);
+
+  // halaman Persetujuan: tanpa antrean, hanya "Pengajuan saya"
+  const env2 = makeEnv('user', '#view=approvals', { areaApproval: true, extraEntries: extra, notes: [{ entry_id: 7, note: 'Bentrok dengan acara fakultas' }] });
+  await wait(80);
+  const t = env2.byId.main.textContent;
+  assert.ok(env2.byId.toolbar.textContent.includes('Persetujuan'));
+  assert.ok(!t.includes('Menunggu keputusan Anda'), 'bukan penyetuju: tidak ada antrean');
+  assert.ok(t.includes('Pengajuan saya (2)'), t.slice(0, 200));
+  assert.ok(t.includes('Milik Saya Menunggu') && t.includes('Milik Saya Ditolak'));
+  assert.ok(!t.includes('Seminar Menunggu') && !t.includes('Rapat Ditolak Orang Lain'), 'hanya milik sendiri');
+  assert.ok(t.includes('Alasan: Bentrok dengan acara fakultas'), 'alasan penolakan tampil untuk pemesan');
+  assert.ok(!/null|undefined|\[object/.test(t));
+  // detail jadwal ditolak: alasan dimuat dari approval_notes
+  const rejRow = find(env2.byId.main, (e) => e.className === 'row').filter((r) => r.textContent.includes('Milik Saya Ditolak'))[0];
+  await rejRow.fire('click');
+  await wait(20);
+  assert.ok(env2.byId.dlg.textContent.includes('Ditolak') && env2.byId.dlg.textContent.includes('Bentrok dengan acara fakultas'));
+}
+
+async function scenarioApprover() {
+  const series = [
+    entry({ id: 3, room_id: 10, name: 'Kuliah Tamu', approval_status: 'pending', series_id: 'ser1', ...at('15:00', '16:00') }),
+    entry({ id: 4, room_id: 11, name: 'Kuliah Tamu', approval_status: 'pending', series_id: 'ser1', ...at('15:00', '16:00') })
+  ];
+  // penyetuju area 1
+  let env = makeEnv('user', '#view=approvals', { areaApproval: true, extraEntries: series, scopes: [{ area_id: 1 }] });
+  await wait(80);
+  let { byId, calls } = env;
+  assert.strictEqual(find(byId.nav, (x) => x.className === 'badge')[0].textContent, '2', 'lencana jumlah menunggu');
+  assert.ok(byId.main.textContent.includes('Menunggu keputusan Anda (2)'), byId.main.textContent.slice(0, 160));
+  assert.strictEqual(find(byId.main, (e) => e.className === 'row').length, 2 + 0, 'dua baris antrean (tanpa pengajuan sendiri)');
+
+  // tolak tanpa alasan -> ditahan
+  await btn(byId.main, 'Tolak').fire('click');
+  let form = find(byId.dlg, (e) => e.tagName === 'FORM')[0];
+  assert.ok(form && byId.dlg.textContent.includes('Tolak jadwal?'));
+  assert.ok(byId.dlg.textContent.includes('Seluruh seri yang masih menunggu'), 'pilihan cakupan seri');
+  await form.fire('submit');
+  assert.ok(formErr(byId.dlg).includes('Alasan penolakan wajib'));
+  assert.strictEqual(calls.rpc.filter((r) => r.name === 'decide_booking').length, 0);
+  // tolak hanya jadwal ini, dengan alasan
+  input(form, 'note').value = 'Ruangan dipakai ujian';
+  const radios = find(form, (e) => e.attrs.name === 'scope');
+  radios.forEach((r) => { if (r.attrs.value === 'one') r.attrs.checked = ''; else delete r.attrs.checked; });
+  await form.fire('submit');
+  await wait(40);
+  let d = calls.rpc.filter((r) => r.name === 'decide_booking');
+  assert.strictEqual(d.length, 1);
+  assert.deepStrictEqual(plain(d[0].args), { p_ids: [3], p_decision: 'rejected', p_note: 'Ruangan dipakai ujian' });
+  assert.ok(byId.msg.textContent.includes('1 jadwal ditolak'), byId.msg.textContent);
+  assert.ok(!byId.dlg.open);
+
+  // setujui seluruh seri (bawaan) -> semua id pending dalam seri dikirim
+  await btn(byId.main, 'Setujui').fire('click');
+  form = find(byId.dlg, (e) => e.tagName === 'FORM')[0];
+  await form.fire('submit');
+  await wait(40);
+  d = calls.rpc.filter((r) => r.name === 'decide_booking');
+  assert.deepStrictEqual(plain(d[1].args), { p_ids: [3, 4], p_decision: 'approved', p_note: null });
+  assert.ok(byId.msg.textContent.includes('2 jadwal disetujui'), byId.msg.textContent);
+
+  // hasil sebagian dari database: ada yang dilewati/bentrok -> dilaporkan jujur
+  env = makeEnv('user', '#view=approvals', { areaApproval: true, extraEntries: series, scopes: [{ area_id: 1 }],
+    decideResult: { updated: 1, denied: 1, conflicts: 0 } });
+  await wait(80);
+  await btn(env.byId.main, 'Setujui').fire('click');
+  await find(env.byId.dlg, (e) => e.tagName === 'FORM')[0].fire('submit');
+  await wait(40);
+  assert.ok(env.byId.msg.textContent.includes('1 jadwal disetujui') && env.byId.msg.textContent.includes('1 dilewati karena bukan wewenang'), env.byId.msg.textContent);
+  env = makeEnv('user', '#view=approvals', { areaApproval: true, extraEntries: series, scopes: [{ area_id: 1 }],
+    decideResult: { updated: 0, denied: 0, conflicts: 1 } });
+  await wait(80);
+  await btn(env.byId.main, 'Setujui').fire('click');
+  await find(env.byId.dlg, (e) => e.tagName === 'FORM')[0].fire('submit');
+  await wait(40);
+  assert.ok(env.byId.msg.textContent.includes('0 jadwal disetujui') && env.byId.msg.textContent.includes('1 gagal karena slotnya sudah terisi'));
+  assert.ok(!env.byId.msg.className.includes('ok'), 'tidak ada yang berubah: pesan bukan hijau');
+
+  // galat dari database ditampilkan di dialog, dialog tetap terbuka
+  env = makeEnv('user', '#view=approvals', { areaApproval: true, extraEntries: series, scopes: [{ area_id: 1 }], decideError: 'Alasan penolakan wajib diisi' });
+  await wait(80);
+  await btn(env.byId.main, 'Setujui').fire('click');
+  await find(env.byId.dlg, (e) => e.tagName === 'FORM')[0].fire('submit');
+  await wait(40);
+  assert.ok(env.byId.dlg.open && formErr(env.byId.dlg).includes('Alasan penolakan wajib diisi'));
+
+  // detail jadwal menunggu di grid: penyetuju melihat tombol Setujui dan Tolak
+  env = makeEnv('user', '', { areaApproval: true, extraEntries: series, scopes: [{ area_id: 1 }] });
+  await wait(80);
+  const pend = find(env.byId.main, (e) => e.className.includes('pending'))[0];
+  await pend.fire('click');
+  const texts = find(env.byId.dlg, (e) => e.tagName === 'BUTTON').map((b) => b.textContent);
+  assert.ok(texts.includes('Setujui') && texts.includes('Tolak'), texts.join(','));
+
+  // penyetuju KHUSUS RUANGAN 11: hanya antrean ruangan 11, dan tidak boleh memutuskan ruangan 10
+  env = makeEnv('user', '#view=approvals', { areaApproval: true, extraEntries: series, scopes: [{ room_id: 11 }] });
+  await wait(80);
+  assert.strictEqual(find(env.byId.nav, (x) => x.className === 'badge')[0].textContent, '1');
+  assert.ok(env.byId.main.textContent.includes('Menunggu keputusan Anda (1)'));
+  env = makeEnv('user', '', { areaApproval: true, extraEntries: series, scopes: [{ room_id: 11 }] });
+  await wait(80);
+  const p10 = find(env.byId.main, (e) => e.className.includes('pending'))[0];   // jadwal di ruangan 10 (kolom pertama)
+  await p10.fire('click');
+  const t10 = find(env.byId.dlg, (e) => e.tagName === 'BUTTON').map((b) => b.textContent);
+  assert.ok(!t10.includes('Setujui') && !t10.includes('Tolak'), 'penyetuju ruang 11 tidak boleh memutuskan ruang 10: ' + t10);
+
+  // penyetuju tidak melihat pemberitahuan "perlu persetujuan" untuk ruangan wewenangnya (otomatis disetujui)
+  await btn(env.byId.dlg, 'Tutup').fire('click');
+  env = makeEnv('user', '', { areaApproval: true, scopes: [{ area_id: 1 }] });
+  await wait(80);
+  await btn(env.byId.toolbar, '+ Tambah jadwal').fire('click');
+  assert.strictEqual(find(env.byId.dlg, (e) => e.className === 'apnote')[0].hidden, true, 'penyetuju: tanpa pemberitahuan');
+}
+
+async function scenarioApprovalAdmin() {
+  const { byId, calls } = makeEnv('admin', '#view=admin', {
+    areaApproval: true, roomApproval: { 11: false },
+    extraApprovers: [{ id: 50, user_id: 'u9', area_id: 1, room_id: null }] });
+  await wait(100);
+  const t = byId.main.textContent;
+  assert.ok(t.includes('Persetujuan: wajib') && t.includes('Penyetuju area: Budi'), t.slice(0, 300));
+  assert.ok(t.includes('Ikut area (wajib)') && t.includes('Penyetuju: Budi'), 'Ruang A ikut area');
+  assert.ok(t.includes('Tidak wajib'), 'Ruang B dikecualikan');
+  assert.ok(t.includes('07:00 - 19:00'));
+  assert.ok(!/null|undefined|\[object/.test(t + byId.toolbar.textContent));
+
+  // kelola penyetuju area: Budi sudah ada, hanya Paul yang bisa ditambahkan
+  await btn(byId.main, 'Penyetuju').fire('click');
+  assert.ok(byId.dlg.open && byId.dlg.textContent.includes('Penyetuju area: Ruang Pertemuan dan Seminar'));
+  assert.ok(byId.dlg.textContent.includes('Budi'));
+  const pick = input(byId.dlg, 'user_id');
+  assert.deepStrictEqual(pick.children.map((o) => o.attrs.value), ['u1'], 'yang sudah penyetuju tidak ditawarkan lagi');
+  await btn(byId.dlg, '+ Tambah penyetuju').fire('click');
+  await wait(60);
+  const ins = calls.ops.filter((o) => o.table === 'approvers' && o.op === 'insert')[0];
+  assert.deepStrictEqual(plain(ins.values), { user_id: 'u1', area_id: 1 });
+  assert.ok(byId.dlg.open, 'dialog tetap terbuka untuk mengelola lanjut');
+  // hapus penyetuju
+  await btn(byId.dlg, 'Hapus').fire('click');
+  await wait(60);
+  const del = calls.ops.filter((o) => o.table === 'approvers' && o.op === 'delete')[0];
+  assert.deepStrictEqual(plain(del.filters[0]), ['eq', 'id', 50]);
+  await btn(byId.dlg, 'Tutup').fire('click');
+
+  // penyetuju ruangan: penyetuju area ditampilkan sebagai warisan, payload memakai room_id
+  const roomApprBtn = find(byId.main, (e) => e.tagName === 'BUTTON' && e.textContent === 'Penyetuju')[1];   // [0]=area, [1]=Ruang A
+  await roomApprBtn.fire('click');
+  assert.ok(byId.dlg.textContent.includes('Penyetuju ruangan: Ruang A') && byId.dlg.textContent.includes('Dari area: Budi'), byId.dlg.textContent);
+  pick.attrs; // (dialog digambar ulang: ambil pilihan baru)
+  await btn(byId.dlg, '+ Tambah penyetuju').fire('click');
+  await wait(60);
+  const ins2 = calls.ops.filter((o) => o.table === 'approvers' && o.op === 'insert')[1];
+  assert.ok(ins2.values.room_id === 10 && !('area_id' in plain(ins2.values)), 'penyetuju ruangan memakai room_id saja');
+  await btn(byId.dlg, 'Tutup').fire('click');
+
+  // form area & ruang menyimpan pengaturan persetujuan
+  await btn(byId.toolbar, '+ Tambah area').fire('click');
+  let form = find(byId.dlg, (e) => e.tagName === 'FORM')[0];
+  input(form, 'name').value = 'Lab';
+  check(input(form, 'approval_enabled'));
+  await form.fire('submit');
+  await wait(60);
+  const areaIns = calls.ops.filter((o) => o.table === 'areas' && o.op === 'insert')[0];
+  assert.strictEqual(areaIns.values.approval_enabled, true);
+  await btn(byId.main, '+ Tambah ruang').fire('click');
+  form = find(byId.dlg, (e) => e.tagName === 'FORM')[0];
+  input(form, 'name').value = 'Ruang Khusus';
+  assert.ok(byId.dlg.textContent.includes('Ikut area (wajib persetujuan)'));
+  pick_(input(form, 'approval_enabled'), 'true');
+  await form.fire('submit');
+  await wait(60);
+  const roomIns = calls.ops.filter((o) => o.table === 'rooms' && o.op === 'insert')[0];
+  assert.strictEqual(roomIns.values.approval_enabled, true);
+
+  // pengguna biasa tidak bisa membuka dialog penyetuju (tombol admin tidak ada)
+  const u = makeEnv('user', '#view=rooms', { areaApproval: true, roomApproval: { 11: false } });
+  await wait(80);
+  assert.ok(u.byId.main.textContent.includes('Perlu persetujuan'), 'halaman Ruang menandai ruangan wajib-persetujuan');
+  const tags = find(u.byId.main, (e) => e.className === 'tag pending');
+  assert.strictEqual(tags.length, 1, 'hanya Ruang A (Ruang B dikecualikan)');
+}
+const pick_ = (select, value) => pick(select, value);
+
+async function scenarioApprovalReport() {
+  const { byId, calls } = makeEnv('user', '#view=report', {});
+  await wait(80);
+  await btn(byId.main, 'Tampilkan').fire('click');
+  await wait(40);
+  const last = () => calls.selects.filter((c) => c.table === 'events').pop().filters;
+  assert.ok(last().some((f) => f[0] === 'eq' && f[1] === 'approval_status' && f[2] === 'approved'), 'bawaan: hanya yang disetujui');
+  pick(input(byId.main, 'status'), 'active');
+  await btn(byId.main, 'Tampilkan').fire('click');
+  await wait(40);
+  assert.ok(last().some((f) => f[0] === 'neq' && f[1] === 'approval_status' && f[2] === 'rejected'), 'disetujui + menunggu');
+  pick(input(byId.main, 'status'), 'all');
+  await btn(byId.main, 'Tampilkan').fire('click');
+  await wait(40);
+  assert.ok(!last().some((f) => f[1] === 'approval_status'), 'semua: tanpa filter status');
+}
+
+async function scenarioApprovalNeedsSql() {
+  // approval.sql belum dijalankan: pesan galat yang jelas, bukan pesan teknis
+  const { byId } = makeEnv('user', '', {});
+  await wait(60);
+  // errText diuji lewat jalur nyata: kolom belum ada pada query jadwal
+  const env = makeEnv('user', '', { entriesError: { code: '42703', message: 'column entries.approval_status does not exist' } });
+  await wait(80);
+  assert.ok(env.byId.msg.textContent.includes('approval.sql'), env.byId.msg.textContent);
+  assert.ok(!env.byId.msg.textContent.includes('42703'));
+}
+
 (async () => {
   await scenarioUser();
   await scenarioUserCannotOpenAdmin();
@@ -578,6 +858,11 @@ async function scenarioChangePassword() {
   await scenarioReport();
   await scenarioUsers();
   await scenarioChangePassword();
+  await scenarioApprovalRequester();
+  await scenarioApprover();
+  await scenarioApprovalAdmin();
+  await scenarioApprovalReport();
+  await scenarioApprovalNeedsSql();
   console.log('smoke.test.js: semua tes lulus');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
