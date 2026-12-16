@@ -12,6 +12,9 @@
   var TYPE_COLORS = { I: '#99cc66', E: '#6dd9c4' };
   var TYPE_LABELS = { I: 'Internal', E: 'External' };
 
+  // Status persetujuan jadwal (kolom entries.approval_status)
+  var APPROVAL_LABELS = { approved: 'Disetujui', pending: 'Menunggu', rejected: 'Ditolak' };
+
   // Pilihan warna cepat di form
   var PALETTE = [
     ['#ff9999', 'Merah'], ['#ffb366', 'Oranye'], ['#ffe066', 'Kuning'], ['#99cc66', 'Hijau'],
@@ -111,6 +114,33 @@
     return sanitizeColor(entry.color) || TYPE_COLORS[entry.type] || TYPE_COLORS.I;
   }
 
+  // Status persetujuan sebuah jadwal; jadwal tanpa kolom ini (data lama) dianggap disetujui.
+  function approvalStatus(entry) {
+    var s = entry && entry.approval_status;
+    return APPROVAL_LABELS[s] ? s : 'approved';
+  }
+
+  // Apakah ruangan ini wajib persetujuan? Pengaturan ruangan menimpa area:
+  // approval_enabled pada ruangan null/undefined = ikut area.
+  function needsApproval(room, area) {
+    if (room && room.approval_enabled !== null && room.approval_enabled !== undefined) {
+      return !!room.approval_enabled;
+    }
+    return !!(area && area.approval_enabled);
+  }
+
+  // Apakah pengguna boleh memutuskan jadwal di ruangan ini?
+  // scopes = baris tabel approvers milik pengguna: [{ area_id, room_id }], salah satunya terisi.
+  // Admin selalu boleh. Penyetuju area berlaku untuk semua ruangan di area itu.
+  function canApproveRoom(isAdmin, scopes, roomId, areaId) {
+    if (isAdmin) { return true; }
+    return (scopes || []).some(function (s) {
+      var byRoom = s.room_id !== null && s.room_id !== undefined && s.room_id === roomId;
+      var byArea = s.area_id !== null && s.area_id !== undefined && s.area_id === areaId;
+      return byRoom || byArea;
+    });
+  }
+
   // Posisi blok jadwal di dalam kolom ruangan (dipotong ke batas grid). null bila di luar grid.
   function layout(startMs, endMs, gridStartMs, gridEndMs, pxPerMin) {
     var s = Math.max(startMs, gridStartMs);
@@ -205,6 +235,8 @@
 
   return {
     TYPE_COLORS: TYPE_COLORS, TYPE_LABELS: TYPE_LABELS, PALETTE: PALETTE,
+    APPROVAL_LABELS: APPROVAL_LABELS, approvalStatus: approvalStatus, needsApproval: needsApproval,
+    canApproveRoom: canApproveRoom,
     pad: pad, parseDate: parseDate, fmtDate: fmtDate, addDays: addDays,
     offsetMinutes: offsetMinutes, todayStr: todayStr, dayStartMs: dayStartMs, toIso: toIso,
     msToTime: msToTime, msToDate: msToDate, minutesToTime: minutesToTime,
