@@ -308,3 +308,7 @@ alter publication supabase_realtime add table public.entries;
 -- end $$;
 -- create trigger restrict_signup before insert on auth.users
 --   for each row execute function public.restrict_signup_domain();
+
+-- ---------------------------------------------------------------------
+-- 9. Alur approval (persetujuan) per area/ruang: jalankan supabase/approval.sql SETELAH file ini.
+-- ---------------------------------------------------------------------
