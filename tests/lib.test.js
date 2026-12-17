@@ -145,4 +145,39 @@ assert.ok(!/[0O1lI]/.test(L.PW_ALPHABET), 'tanpa karakter yang mudah tertukar');
   assert.deepStrictEqual(Object.keys(L.APPROVAL_LABELS), ['approved', 'pending', 'rejected']);
 }
 
+// --- dokumen pendukung
+{
+  assert.strictEqual(L.docMime('Surat.PDF'), 'application/pdf', 'ekstensi tidak peka huruf besar');
+  assert.strictEqual(L.docMime('a.docx'), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+  assert.strictEqual(L.docMime('foto.jpeg'), 'image/jpeg');
+  assert.strictEqual(L.docMime('virus.exe'), null);
+  assert.strictEqual(L.docMime('tanpa-ekstensi'), null);
+  assert.strictEqual(L.docMime('arsip.pdf.exe'), null, 'yang dihitung ekstensi terakhir');
+
+  // nama aman untuk kunci storage; cocok dengan pola di documents.sql: [A-Za-z0-9._-]{1,100}
+  const okKey = /^[A-Za-z0-9._-]{1,100}$/;
+  for (const n of ['Surat Izin Kegiatan.pdf', 'Permohonan (revisi #2).docx', 'Lampiran Rapat — Évaluation.xlsx',
+                   '../../etc/passwd.png', 'a/b\\c.jpg', '日本語.pdf', 'x'.repeat(300) + '.pdf', '.pdf']) {
+    const k = L.safeFileName(n);
+    assert.ok(okKey.test('1_' + k), 'nama aman: ' + JSON.stringify(n) + ' -> ' + k);
+  }
+  assert.strictEqual(L.safeFileName('Surat Izin Kegiatan.pdf'), 'Surat_Izin_Kegiatan.pdf');
+  assert.strictEqual(L.safeFileName('Évaluation.PDF'), 'Evaluation.pdf');
+  assert.strictEqual(L.safeFileName('日本語.pdf'), 'dokumen.pdf', 'tanpa huruf Latin -> nama bawaan');
+  assert.ok(!L.safeFileName('../../x.png').includes('/'));
+
+  assert.strictEqual(L.formatBytes(500), '500 B');
+  assert.strictEqual(L.formatBytes(2048), '2 KB');
+  assert.strictEqual(L.formatBytes(1.5 * 1024 * 1024), '1.5 MB');
+
+  const f = (name, size) => ({ name, size });
+  assert.strictEqual(L.validateDocs([]), null);
+  assert.strictEqual(L.validateDocs([f('a.pdf', 1000), f('b.png', L.DOC_MAX_BYTES)]), null, 'tepat di batas masih sah');
+  assert.ok(L.validateDocs([f('a.pdf', L.DOC_MAX_BYTES + 1)]).includes('terlalu besar'));
+  assert.ok(L.validateDocs([f('a.exe', 10)]).includes('tidak didukung'));
+  assert.ok(L.validateDocs([f('a.pdf', 0)]).includes('kosong'));
+  assert.ok(L.validateDocs(Array.from({ length: 6 }, (_, i) => f('a' + i + '.pdf', 10))).includes('Maksimal 5'));
+  assert.strictEqual(L.validateDocs(Array.from({ length: 5 }, (_, i) => f('a' + i + '.pdf', 10))), null);
+}
+
 console.log('lib.test.js: semua tes lulus');

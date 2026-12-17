@@ -84,14 +84,15 @@ function makeEnv(role, hash, opts) {
     entryCount: 0,
     approvers: (opts.scopes || []).map((sc, i) => Object.assign({ id: i + 1, user_id: 'u1', area_id: null, room_id: null }, sc)),
     profiles: [{ id: 'u1', display_name: 'Paul', role: 'admin' }, { id: 'u9', display_name: 'Budi', role: 'user' }],
-    approval_notes: opts.notes || []
+    approval_notes: opts.notes || [],
+    entry_files: opts.files || []
   };
   if (opts.areaApproval) { DATA.areas[0].approval_enabled = true; }
   if (opts.roomApproval) { DATA.rooms.forEach((r) => { if (r.id in opts.roomApproval) r.approval_enabled = opts.roomApproval[r.id]; }); }
   if (opts.extraApprovers) { DATA.approvers.push(...opts.extraApprovers); }
   if (opts.extraEntries) { DATA.entries.push(...opts.extraEntries); }
   DATA.events = DATA.entries.map((e) => Object.assign({ room_name: 'Ruang', area_name: 'Area', area_id: 1 }, e));
-  const calls = { rpc: [], ops: [], fn: [], auth: [], selects: [] };
+  const calls = { rpc: [], ops: [], fn: [], auth: [], selects: [], storage: [] };
   function qb(table) {
     const st = { table, op: 'select', values: null, filters: [], head: false };
     const q = {
@@ -111,7 +112,7 @@ function makeEnv(role, hash, opts) {
           calls.selects.push({ table, filters: st.filters.map((f) => f.slice()) });
           const rows = (DATA[table] || []).filter((r) => st.filters.every(([op, c, v]) =>
             op === 'eq' ? r[c] === v : op === 'neq' ? r[c] !== v : op === 'in' ? v.includes(r[c]) : true));
-          const pendingCount = st.filters.some((f) => f[0] === 'eq' && f[1] === 'approval_status' && f[2] === 'pending');
+          const pendingCount = st.filters.some((f) => f[0] === 'eq' && f[1] === 'approval_status');
           res = st.head
             ? { data: null, count: pendingCount ? rows.length : DATA.entryCount, error: null }
             : { data: rows, error: null };
@@ -119,6 +120,15 @@ function makeEnv(role, hash, opts) {
         } else {
           calls.ops.push(st);
           res = { data: [opts.updateReturn || { id: 99 }], error: null };
+          if (st.op === 'delete' && opts.cascade) {
+            const match = (r) => st.filters.every(([op, c, v]) => op === 'eq' ? r[c] === v : op === 'in' ? v.includes(r[c]) : true);
+            if (table === 'entry_files') { DATA.entry_files = DATA.entry_files.filter((r) => !match(r)); }
+            if (table === 'entries') {
+              const gone = DATA.entries.filter(match).map((r) => r.id);
+              DATA.entry_files = DATA.entry_files.filter((r) => !gone.includes(r.entry_id));
+            }
+          }
+          if (opts.docInsertError && table === 'entry_files' && st.op === 'insert') { res = { data: null, error: { message: opts.docInsertError } }; }
         }
         return Promise.resolve(res).then(ok, ko);
       }
@@ -126,6 +136,21 @@ function makeEnv(role, hash, opts) {
     return q;
   }
   const fakeSb = {
+    storage: {
+      from(bucket) {
+        return {
+          upload(path, file, o) {
+            calls.storage.push({ op: 'upload', bucket, path, file, contentType: o && o.contentType });
+            return Promise.resolve(opts.uploadError ? { data: null, error: { message: opts.uploadError } } : { data: { path }, error: null });
+          },
+          remove(paths) { calls.storage.push({ op: 'remove', bucket, paths }); return Promise.resolve({ data: [], error: null }); },
+          createSignedUrls(paths, ttl) {
+            calls.storage.push({ op: 'sign', bucket, paths, ttl });
+            return Promise.resolve({ data: paths.map((pp) => ({ path: pp, signedUrl: 'https://signed.example/' + pp, error: null })), error: null });
+          }
+        };
+      }
+    },
     from: qb,
     rpc: (name, args) => {
       calls.rpc.push({ name, args });
@@ -849,6 +874,249 @@ async function scenarioApprovalNeedsSql() {
   assert.ok(!env.byId.msg.textContent.includes('42703'));
 }
 
+// ======================================================================
+//  DOKUMEN PENDUKUNG
+// ======================================================================
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const pdf = (name, size = 1000) => ({ name, size, type: 'application/pdf' });
+async function openCreateForm(env) {
+  await btn(env.byId.toolbar, '+ Tambah jadwal').fire('click');
+  const form = find(env.byId.dlg, (e) => e.tagName === 'FORM')[0];
+  find(form, (e) => e.tagName === 'INPUT' && e.attrs.type === 'text')[0].value = 'Rapat Dokumen';
+  return form;
+}
+
+async function scenarioDocsCreate() {
+  // tanpa file: perilaku lama, p_documents tidak dikirim
+  let env = makeEnv('user', '', {});
+  await wait(60);
+  let form = await openCreateForm(env);
+  assert.ok(find(form, (e) => e.attrs.type === 'file').length === 1, 'ada input file');
+  assert.ok(env.byId.dlg.textContent.includes('Hanya terlihat oleh Anda, penyetuju ruangan, dan admin'), 'pengguna diberi tahu siapa yang bisa melihat');
+  await form.fire('submit');
+  await wait(30);
+  assert.ok(!('p_documents' in env.calls.rpc[0].args), 'tanpa file: tidak mengirim p_documents');
+  assert.strictEqual(env.calls.storage.length, 0);
+
+  // dengan dua file: unggah dulu, lalu kirim metadatanya lewat create_booking
+  env = makeEnv('user', '', { createResult: { created: 1, skipped: [] } });
+  await wait(60);
+  form = await openCreateForm(env);
+  find(form, (e) => e.attrs.type === 'file')[0].files = [pdf('Surat Izin.pdf', 2048), { name: 'Denah (v2).PNG', size: 500, type: '' }];
+  await form.fire('submit');
+  await wait(40);
+  const up = env.calls.storage.filter((c) => c.op === 'upload');
+  assert.strictEqual(up.length, 2);
+  assert.strictEqual(up[0].bucket, 'booking-docs');
+  assert.ok(new RegExp('^u1/' + UUID + '/1_Surat_Izin\\.pdf$').test(up[0].path), up[0].path);
+  assert.ok(new RegExp('^u1/' + UUID + '/2_Denah_v2\\.png$').test(up[1].path), up[1].path);
+  assert.strictEqual(up[0].path.split('/')[1], up[1].path.split('/')[1], 'satu folder per pengajuan');
+  assert.strictEqual(up[0].contentType, 'application/pdf');
+  assert.strictEqual(up[1].contentType, 'image/png', 'MIME dari ekstensi walau file.type kosong');
+  const docs = plain(env.calls.rpc[0].args.p_documents);
+  assert.deepStrictEqual(docs.map((d) => [d.filename, d.size, d.type]),
+    [['Surat Izin.pdf', 2048, 'application/pdf'], ['Denah (v2).PNG', 500, 'image/png']], 'nama asli dipertahankan untuk tampilan');
+  assert.deepStrictEqual(docs.map((d) => d.path), up.map((x) => x.path));
+  assert.ok(env.byId.msg.textContent.includes('2 dokumen dilampirkan'), env.byId.msg.textContent);
+  assert.strictEqual(env.calls.storage.filter((c) => c.op === 'remove').length, 0, 'sukses: tidak ada pembersihan');
+}
+
+async function scenarioDocsValidationAndFailures() {
+  const cases = [
+    ['file terlalu besar', [pdf('besar.pdf', 6 * 1024 * 1024)], 'terlalu besar'],
+    ['jenis tidak didukung', [{ name: 'virus.exe', size: 10, type: '' }], 'tidak didukung'],
+    ['file kosong', [pdf('kosong.pdf', 0)], 'kosong'],
+    ['terlalu banyak', Array.from({ length: 6 }, (_, i) => pdf('f' + i + '.pdf')), 'Maksimal 5']
+  ];
+  for (const [label, files, msg] of cases) {
+    const env = makeEnv('user', '', {});
+    await wait(60);
+    const form = await openCreateForm(env);
+    find(form, (e) => e.attrs.type === 'file')[0].files = files;
+    await form.fire('submit');
+    await wait(20);
+    assert.ok(formErr(env.byId.dlg).includes(msg), label + ': ' + formErr(env.byId.dlg));
+    assert.strictEqual(env.calls.storage.length, 0, label + ': tidak ada unggahan');
+    assert.strictEqual(env.calls.rpc.length, 0, label + ': tidak memanggil create_booking');
+  }
+
+  // unggahan gagal: tidak membuat jadwal
+  let env = makeEnv('user', '', { uploadError: 'Bucket not found' });
+  await wait(60);
+  let form = await openCreateForm(env);
+  find(form, (e) => e.attrs.type === 'file')[0].files = [pdf('a.pdf')];
+  await form.fire('submit');
+  await wait(30);
+  assert.ok(formErr(env.byId.dlg).includes('documents.sql'), 'petunjuk memasang documents.sql: ' + formErr(env.byId.dlg));
+  assert.strictEqual(env.calls.rpc.length, 0, 'unggahan gagal: jadwal tidak dibuat');
+  assert.ok(env.byId.dlg.open);
+
+  // jadwal bentrok: berkas yang sudah terunggah dibersihkan (tidak menjadi yatim)
+  env = makeEnv('user', '', { createResult: { created: 0, conflicts: [{ room: 'Ruang A', start: iso(today, '08:00'), with: 'Rapat X' }] } });
+  await wait(60);
+  form = await openCreateForm(env);
+  find(form, (e) => e.attrs.type === 'file')[0].files = [pdf('a.pdf'), pdf('b.pdf')];
+  await form.fire('submit');
+  await wait(30);
+  const up = env.calls.storage.filter((c) => c.op === 'upload').map((c) => c.path);
+  const rm = env.calls.storage.filter((c) => c.op === 'remove');
+  assert.strictEqual(rm.length, 1, 'bentrok: berkas dibersihkan');
+  assert.deepStrictEqual(plain(rm[0].paths), up);
+  assert.ok(env.byId.dlg.open && formErr(env.byId.dlg).includes('Bentrok'));
+
+  // semua jadwal dilewati (created = 0): tidak ada jadwal untuk dilampiri, berkas tidak boleh tersisa
+  const env2 = makeEnv('user', '', { createResult: { created: 0, skipped: [{ room: 'Ruang A' }] } });
+  await wait(60);
+  const form2 = await openCreateForm(env2);
+  find(form2, (e) => e.attrs.type === 'file')[0].files = [pdf('a.pdf')];
+  await form2.fire('submit');
+  await wait(30);
+  assert.strictEqual(env2.calls.storage.filter((c) => c.op === 'remove').length, 1, 'semua dilewati: berkas tidak boleh tersisa');
+}
+
+async function scenarioDocsDetailAndEdit() {
+  const files = [
+    { id: 5, entry_id: 1, path: 'u1/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/1_surat.pdf', filename: 'Surat Izin.pdf', size_bytes: 2048 },
+    { id: 6, entry_id: 1, path: 'u1/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/2_denah.png', filename: 'Denah.png', size_bytes: 1.5 * 1024 * 1024 }
+  ];
+  // pemilik: melihat tautan, dan bisa menghapus
+  let env = makeEnv('user', '', { files, cascade: true });
+  await wait(80);
+  // jadwal id 1 milik u1 (pemesan 'paul')
+  const mine = find(env.byId.main, (e) => e.className.startsWith('entry')).filter((b) => /paul/.test(b.textContent))[0];
+  await mine.fire('click');
+  await wait(30);
+  const links = find(env.byId.dlg, (e) => e.tagName === 'A');
+  assert.deepStrictEqual(links.map((a) => a.textContent), ['Surat Izin.pdf (2 KB)', 'Denah.png (1.5 MB)']);
+  assert.ok(links[0].attrs.href.startsWith('https://signed.example/u1/') && links[0].attrs.target === '_blank' && links[0].attrs.rel === 'noopener');
+  assert.ok(env.byId.dlg.textContent.includes('Dokumen'));
+  const sign = env.calls.storage.filter((c) => c.op === 'sign')[0];
+  assert.strictEqual(sign.ttl, 3600);
+
+  // hapus dokumen: perlu klik dua kali
+  const del = find(env.byId.dlg, (e) => e.tagName === 'BUTTON' && e.textContent === 'hapus')[0];
+  await del.fire('click');
+  assert.strictEqual(env.calls.ops.filter((o) => o.table === 'entry_files' && o.op === 'delete').length, 0, 'klik pertama hanya meminta konfirmasi');
+  assert.ok(del.textContent.includes('klik lagi'));
+  await del.fire('click');
+  await wait(40);
+  const dop = env.calls.ops.filter((o) => o.table === 'entry_files' && o.op === 'delete')[0];
+  assert.deepStrictEqual(plain(dop.filters[0]), ['eq', 'id', 5]);
+  const rm = env.calls.storage.filter((c) => c.op === 'remove');
+  assert.deepStrictEqual(plain(rm[0].paths), [files[0].path], 'tidak dipakai jadwal lain: berkas dihapus dari storage');
+
+  // berkas yang masih dipakai jadwal lain (pengajuan berulang) TIDAK dihapus dari storage
+  const shared = [
+    { id: 7, entry_id: 1, path: 'u1/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/1_x.pdf', filename: 'X.pdf', size_bytes: 10 },
+    { id: 8, entry_id: 2, path: 'u1/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/1_x.pdf', filename: 'X.pdf', size_bytes: 10 }
+  ];
+  env = makeEnv('user', '', { files: shared, cascade: true });
+  await wait(80);
+  await find(env.byId.main, (e) => e.className.startsWith('entry')).filter((b) => /paul/.test(b.textContent))[0].fire('click');
+  await wait(30);
+  const d2 = find(env.byId.dlg, (e) => e.tagName === 'BUTTON' && e.textContent === 'hapus')[0];
+  await d2.fire('click'); await d2.fire('click');
+  await wait(40);
+  assert.strictEqual(env.calls.storage.filter((c) => c.op === 'remove').length, 0, 'masih dirujuk jadwal lain: berkas dipertahankan');
+
+  // bukan pemilik: tautan terlihat (RLS yang menyaring), tetapi tidak ada tombol hapus
+  env = makeEnv('user', '', { files: [{ id: 9, entry_id: 2, path: 'u2/cccccccc-cccc-cccc-cccc-cccccccccccc/1_y.pdf', filename: 'Y.pdf', size_bytes: 10 }] });
+  await wait(80);
+  await find(env.byId.main, (e) => e.className.startsWith('entry')).filter((b) => /lain/.test(b.textContent))[0].fire('click');
+  await wait(30);
+  assert.strictEqual(find(env.byId.dlg, (e) => e.tagName === 'A').length, 1);
+  assert.strictEqual(find(env.byId.dlg, (e) => e.tagName === 'BUTTON' && e.textContent === 'hapus').length, 0, 'bukan pemilik: tanpa tombol hapus');
+
+  // tanpa dokumen: baris Dokumen tidak tampil
+  env = makeEnv('user', '', {});
+  await wait(80);
+  await find(env.byId.main, (e) => e.className.startsWith('entry'))[0].fire('click');
+  await wait(30);
+  const dts = find(env.byId.dlg, (e) => e.tagName === 'DT' && e.textContent === 'Dokumen');
+  assert.ok(dts.length === 0 || dts[0].hidden === true, 'tanpa dokumen: label disembunyikan');
+
+  // ubah jadwal + tambah dokumen: unggah -> update -> insert entry_files
+  env = makeEnv('user', '', {});
+  await wait(80);
+  await find(env.byId.main, (e) => e.className.startsWith('entry')).filter((b) => /paul/.test(b.textContent))[0].fire('click');
+  await btn(env.byId.dlg, 'Ubah').fire('click');
+  const form = find(env.byId.dlg, (e) => e.tagName === 'FORM')[0];
+  assert.ok(env.byId.dlg.textContent.includes('Tambah dokumen'));
+  find(form, (e) => e.attrs.type === 'file')[0].files = [pdf('Revisi.pdf', 777)];
+  await form.fire('submit');
+  await wait(40);
+  const order = [];
+  env.calls.storage.forEach((c) => c.op === 'upload' && order.push('upload'));
+  assert.strictEqual(order.length, 1);
+  const ins = env.calls.ops.filter((o) => o.table === 'entry_files' && o.op === 'insert')[0];
+  assert.strictEqual(ins.values.length, 1);
+  assert.strictEqual(ins.values[0].entry_id, 1);
+  assert.strictEqual(ins.values[0].filename, 'Revisi.pdf');
+  assert.strictEqual(ins.values[0].size_bytes, 777);
+  assert.ok(new RegExp('^u1/' + UUID + '/1_Revisi\\.pdf$').test(ins.values[0].path));
+
+  // simpan baris gagal setelah jadwal berubah: berkas dibersihkan dan pengguna diberi tahu jujur
+  env = makeEnv('user', '', { docInsertError: 'new row violates row-level security policy for table "entry_files"' });
+  await wait(80);
+  await find(env.byId.main, (e) => e.className.startsWith('entry')).filter((b) => /paul/.test(b.textContent))[0].fire('click');
+  await btn(env.byId.dlg, 'Ubah').fire('click');
+  const f2 = find(env.byId.dlg, (e) => e.tagName === 'FORM')[0];
+  find(f2, (e) => e.attrs.type === 'file')[0].files = [pdf('Revisi.pdf', 777)];
+  await f2.fire('submit');
+  await wait(40);
+  assert.ok(formErr(env.byId.dlg).includes('Jadwal sudah diperbarui, tetapi dokumen gagal disimpan'), formErr(env.byId.dlg));
+  assert.strictEqual(env.calls.storage.filter((c) => c.op === 'remove').length, 1);
+}
+
+async function scenarioDocsDeleteCleansStorage() {
+  const f = [{ id: 5, entry_id: 1, path: 'u1/dddddddd-dddd-dddd-dddd-dddddddddddd/1_a.pdf', filename: 'A.pdf', size_bytes: 10 }];
+  const env = makeEnv('user', '', { files: f, cascade: true });
+  await wait(80);
+  await find(env.byId.main, (e) => e.className.startsWith('entry')).filter((b) => /paul/.test(b.textContent))[0].fire('click');
+  await btn(env.byId.dlg, 'Hapus').fire('click');
+  await btn(env.byId.dlg, 'Ya, hapus').fire('click');
+  await wait(60);
+  const rm = env.calls.storage.filter((c) => c.op === 'remove');
+  assert.strictEqual(rm.length, 1, 'menghapus jadwal membersihkan berkasnya');
+  assert.deepStrictEqual(plain(rm[0].paths), [f[0].path]);
+  // jadwal tanpa dokumen: tidak ada panggilan storage sama sekali
+  const env2 = makeEnv('user', '', { cascade: true });
+  await wait(80);
+  await find(env2.byId.main, (e) => e.className.startsWith('entry')).filter((b) => /paul/.test(b.textContent))[0].fire('click');
+  await btn(env2.byId.dlg, 'Hapus').fire('click');
+  await btn(env2.byId.dlg, 'Ya, hapus').fire('click');
+  await wait(60);
+  assert.strictEqual(env2.calls.storage.filter((c) => c.op === 'remove').length, 0);
+}
+
+async function scenarioApproverSeesDocsAndRejectedBadge() {
+  // antrean penyetuju menandai jadwal yang punya dokumen
+  const pending = entry({ id: 3, room_id: 10, name: 'Kuliah Tamu', approval_status: 'pending', ...at('15:00', '16:00') });
+  let env = makeEnv('user', '#view=approvals', { areaApproval: true, extraEntries: [pending], scopes: [{ area_id: 1 }],
+    files: [{ id: 1, entry_id: 3, path: 'u2/eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee/1_s.pdf', filename: 'S.pdf', size_bytes: 5 },
+            { id: 2, entry_id: 3, path: 'u2/eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee/2_t.pdf', filename: 'T.pdf', size_bytes: 5 }] });
+  await wait(80);
+  assert.ok(env.byId.main.textContent.includes('2 dokumen'), env.byId.main.textContent.slice(0, 300));
+  // penyetuju membuka detail dan melihat berkas
+  await find(env.byId.main, (e) => e.className === 'row')[0].fire('click');
+  await wait(30);
+  assert.strictEqual(find(env.byId.dlg, (e) => e.tagName === 'A').length, 2);
+
+  // pemesan yang pengajuannya ditolak mendapat lencana kuning di menu, dan alasan di halaman Persetujuan
+  const rej = entry({ id: 7, room_id: 11, name: 'Milik Saya Ditolak', approval_status: 'rejected', created_by: 'u1', created_by_name: 'Paul', ...at('11:00', '12:00') });
+  env = makeEnv('user', '', { areaApproval: true, extraEntries: [rej], notes: [{ entry_id: 7, note: 'Ruangan dipakai ujian' }] });
+  await wait(80);
+  const warn = find(env.byId.nav, (x) => x.className === 'badge warn');
+  assert.strictEqual(warn.length, 1);
+  assert.strictEqual(warn[0].textContent, '1');
+  assert.ok(warn[0].attrs.title.includes('ditolak') && warn[0].attrs.title.includes('alasan'));
+  assert.strictEqual(find(env.byId.nav, (x) => x.className === 'badge').length, 0, 'bukan penyetuju: tanpa lencana antrean');
+  // tanpa pengajuan ditolak: tidak ada lencana kuning
+  env = makeEnv('user', '', { areaApproval: true });
+  await wait(80);
+  assert.strictEqual(find(env.byId.nav, (x) => x.className === 'badge warn').length, 0);
+}
+
 (async () => {
   await scenarioUser();
   await scenarioUserCannotOpenAdmin();
@@ -863,6 +1131,11 @@ async function scenarioApprovalNeedsSql() {
   await scenarioApprovalAdmin();
   await scenarioApprovalReport();
   await scenarioApprovalNeedsSql();
+  await scenarioDocsCreate();
+  await scenarioDocsValidationAndFailures();
+  await scenarioDocsDetailAndEdit();
+  await scenarioDocsDeleteCleansStorage();
+  await scenarioApproverSeesDocsAndRejectedBadge();
   console.log('smoke.test.js: semua tes lulus');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
