@@ -33,6 +33,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
+      # Beri versi pada tautan skrip/gaya agar browser tidak memakai app.js lama dari cache setelah deploy.
+      - name: Tambah versi pada tautan (anti-cache)
+        run: |
+          V="${GITHUB_SHA::8}"
+          sed -i -E "s#(href|src)=\"(style\.css|config\.js|lib\.js|app\.js)\"#\1=\"\2?v=$V\"#g" web/index.html
+          grep -E "\?v=$V" web/index.html
       - uses: actions/upload-pages-artifact@v3
         with:
           path: web
