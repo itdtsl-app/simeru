@@ -121,3 +121,11 @@ button.linkbtn { font-size: 13px; }
 .mainnav .navitem .badge { margin-left: 8px; min-width: 20px; padding: 1px 6px; border-radius: 10px;
                            background: #ff0066; color: #fff; font-size: 12px; font-weight: bold; text-align: center; }
 .apnote { background: #fff7e0; border: 1px solid #e6cf8a; border-radius: 4px; padding: 8px 10px; margin-bottom: 10px; }
+
+/* ---- dokumen pendukung ---- */
+.mainnav .navitem .badge.warn { background: #f0a30a; color: #1b1b1b; }
+.docitem { margin-bottom: 4px; }
+.docitem a { color: #0B263B; }
+.docitem button.linkbtn { color: #b03a2e; margin-left: 10px; font-size: 12px; }
+.docitem button.linkbtn:hover { color: #7b241c; }
+.frow input[type=file] { max-width: 100%; }

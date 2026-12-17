@@ -141,6 +141,54 @@
     });
   }
 
+  // ---- dokumen pendukung booking (harus sejalan dengan supabase/documents.sql)
+  var DOC_MAX_FILES = 5;
+  var DOC_MAX_BYTES = 5 * 1024 * 1024;
+  var DOC_TYPES = {
+    pdf: 'application/pdf',
+    doc: 'application/msword',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    xls: 'application/vnd.ms-excel',
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png'
+  };
+
+  function docExt(name) {
+    var m = /\.([A-Za-z0-9]+)$/.exec(String(name || ''));
+    return m ? m[1].toLowerCase() : '';
+  }
+  // MIME ditentukan dari ekstensi (file.type sering kosong untuk .docx/.xlsx di beberapa sistem);
+  // null = jenis tidak didukung.
+  function docMime(name) {
+    var t = DOC_TYPES[docExt(name)];
+    return t || null;
+  }
+  // Nama berkas aman untuk kunci storage: huruf/angka/_-. saja, tanpa aksen, maksimal ~65 karakter.
+  function safeFileName(name) {
+    var ext = docExt(name);
+    var base = String(name || '').replace(/\.[^.]*$/, '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60);
+    if (!base) { base = 'dokumen'; }
+    return ext ? base + '.' + ext : base;
+  }
+  function formatBytes(n) {
+    if (!(n >= 0)) { return ''; }
+    if (n < 1024) { return n + ' B'; }
+    if (n < 1024 * 1024) { return Math.round(n / 1024) + ' KB'; }
+    return (Math.round(n / 1024 / 1024 * 10) / 10) + ' MB';
+  }
+  // files: [{ name, size }]. Mengembalikan teks galat, atau null bila semua sah.
+  function validateDocs(files) {
+    if (files.length > DOC_MAX_FILES) { return 'Maksimal ' + DOC_MAX_FILES + ' dokumen per pengajuan.'; }
+    for (var i = 0; i < files.length; i++) {
+      var f = files[i];
+      if (!docMime(f.name)) { return '"' + f.name + '": jenis file tidak didukung (gunakan PDF, Word, Excel, JPG, atau PNG).'; }
+      if (!(f.size > 0)) { return '"' + f.name + '": file kosong.'; }
+      if (f.size > DOC_MAX_BYTES) { return '"' + f.name + '": terlalu besar (' + formatBytes(f.size) + '), maksimal ' + formatBytes(DOC_MAX_BYTES) + '.'; }
+    }
+    return null;
+  }
+
   // Posisi blok jadwal di dalam kolom ruangan (dipotong ke batas grid). null bila di luar grid.
   function layout(startMs, endMs, gridStartMs, gridEndMs, pxPerMin) {
     var s = Math.max(startMs, gridStartMs);
@@ -237,6 +285,8 @@
     TYPE_COLORS: TYPE_COLORS, TYPE_LABELS: TYPE_LABELS, PALETTE: PALETTE,
     APPROVAL_LABELS: APPROVAL_LABELS, approvalStatus: approvalStatus, needsApproval: needsApproval,
     canApproveRoom: canApproveRoom,
+    DOC_MAX_FILES: DOC_MAX_FILES, DOC_MAX_BYTES: DOC_MAX_BYTES, docMime: docMime, safeFileName: safeFileName,
+    formatBytes: formatBytes, validateDocs: validateDocs,
     pad: pad, parseDate: parseDate, fmtDate: fmtDate, addDays: addDays,
     offsetMinutes: offsetMinutes, todayStr: todayStr, dayStartMs: dayStartMs, toIso: toIso,
     msToTime: msToTime, msToDate: msToDate, minutesToTime: minutesToTime,

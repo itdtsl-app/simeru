@@ -363,6 +363,16 @@ end $$;
 grant execute on function public.create_booking(bigint[], timestamptz, timestamptz, text, text, text, text,
                                                 boolean, text, date, boolean, text) to authenticated;
 
+-- Bila documents.sql sudah pernah dijalankan, fungsi bertanda tangan 13 argumen (dengan p_documents) sudah ada.
+-- Dua versi sekaligus membuat pemanggilan dari aplikasi ambigu, jadi buang versi lama yang baru saja dibuat ulang di atas.
+do $$ begin
+  if exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+              where n.nspname = 'public' and p.proname = 'create_booking' and p.pronargs = 13) then
+    drop function public.create_booking(bigint[], timestamptz, timestamptz, text, text, text, text,
+                                        boolean, text, date, boolean, text);
+  end if;
+end $$;
+
 -- ---------------------------------------------------------------------
 -- 10. CONTOH pengaturan (hapus tanda komentar bila perlu)
 -- ---------------------------------------------------------------------

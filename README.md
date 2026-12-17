@@ -6,6 +6,7 @@ Versi baru SIMERU (jadwal ruangan): **web statis** di github.io, **Supabase** un
 web/                       -> situs statis (index.html, app.js, lib.js, style.css, config.js)
 supabase/schema.sql        -> tabel, aturan keamanan (RLS), anti-bentrok, fungsi buat jadwal, realtime
 supabase/approval.sql      -> alur approval (persetujuan) per area/ruang; jalankan SETELAH schema.sql
+supabase/documents.sql     -> unggah dokumen pada booking (Storage + tabel entry_files); jalankan SETELAH approval.sql
 supabase/functions/feed/   -> feed RSS/JSON (pengganti rss.php)
 tools/mrbs_to_supabase.py  -> pindahkan data lama dari MySQL MRBS
 tests/                     -> uji otomatis (sh tests/run-all.sh)
@@ -36,16 +37,26 @@ Area atau ruangan bisa diwajibkan persetujuan; jadwal baru di sana berstatus **M
 - **Mengatur** (admin, menu **Kelola Area & Ruang**): centang *Wajib persetujuan* pada area. Setiap ruangan bisa *Ikut area*, *Wajib*, atau *Tanpa persetujuan* (menimpa area). Tombol **Penyetuju** pada area atau ruangan menentukan siapa yang memutuskan. Penyetuju area berlaku untuk semua ruangan di areanya; admin selalu bisa memutuskan semuanya.
 - **Memesan**: bila ruangan wajib persetujuan dan Anda bukan penyetujunya, form memberi tahu bahwa jadwal akan *Menunggu*. Jadwal yang menunggu **tetap memblokir slot** (tampil berarsir dengan garis putus-putus tebal), jadi tidak bisa diperebutkan. Penyetuju dan admin langsung *Disetujui*.
 - **Memutuskan**: menu **Persetujuan** menampilkan antrean (dengan lencana jumlah) dan tombol *Setujui* / *Tolak*. Penolakan wajib beralasan. Jadwal berulang diputuskan sekaligus satu seri (bisa dipilih hanya satu). Jadwal ditolak tidak lagi memblokir slot dan tidak tampil di grid, daftar, pencarian, dan feed.
-- **Pemesan** melihat status dan alasan penolakan di bagian *Pengajuan saya*. Mengubah ruangan, waktu, atau isi jadwal yang sudah disetujui mengajukannya kembali (warna dan tentatif tidak dihitung). Menyimpan ulang jadwal yang ditolak juga mengajukannya kembali.
+- **Pemesan** melihat status dan alasan penolakan di bagian *Pengajuan saya*. Menu *Persetujuan* menampilkan lencana kuning berisi jumlah pengajuan Anda yang ditolak (dan belum lewat); klik untuk membaca alasannya. Catatan yang ditulis penyetuju saat menyetujui juga tampil di detail jadwal. Mengubah ruangan, waktu, atau isi jadwal yang sudah disetujui mengajukannya kembali (warna dan tentatif tidak dihitung). Menyimpan ulang jadwal yang ditolak juga mengajukannya kembali.
 - **Keamanan**: status ditentukan *trigger* di database, bukan aplikasi, sehingga tidak bisa dipalsukan lewat API. Alasan keputusan disimpan di tabel terpisah (`approval_notes`) yang hanya terbaca pemesan dan penyetuju, karena data jadwal sendiri terbaca publik. Jadwal berstatus Menunggu ikut terlihat publik (nama acara), sama seperti jadwal lain.
 - **Laporan** bawaannya hanya menghitung jadwal yang disetujui; bisa diubah lewat pilihan *Status*, dan CSV memuat kolom *Persetujuan*.
 - **Impor MRBS**: `tools/mrbs_to_supabase.py` belum diubah; jadwal MRBS yang "menunggu approval" masuk sebagai *Disetujui + tentatif*, seperti sebelumnya.
+
+## Dokumen pendukung pada booking
+Form tambah jadwal punya isian **Dokumen pendukung** (opsional), misalnya surat permohonan atau denah.
+
+- **Batas**: maksimal 5 file per pengajuan, masing-masing 5 MB; PDF, Word, Excel, JPG, PNG. Batas yang sama dipaksa di bucket Storage, jadi tidak bisa dilewati lewat API.
+- **Privat**: berbeda dengan data jadwal (terbaca publik), dokumen hanya dapat dilihat dan diunduh oleh pemesan, penyetuju ruangan itu, dan admin. Tautan unduhan berlaku 1 jam.
+- **Jadwal berulang / banyak ruangan**: satu berkas dilampirkan ke semua jadwal yang dibuat (hanya satu salinan di storage). Berkas baru dihapus dari storage setelah tidak dirujuk jadwal mana pun.
+- **Kelola**: di detail jadwal, pemesan dan admin bisa menghapus dokumen (klik dua kali); di form *Ubah* bisa menambah dokumen. Menghapus jadwal ikut membersihkan berkasnya.
+- **Atomik**: berkas diunggah lebih dulu, lalu dilampirkan oleh `create_booking()` dalam satu transaksi dengan jadwalnya. Bila jadwal bentrok atau gagal, berkas yang sudah terunggah dihapus kembali.
+- Dokumen yang menempel pada jadwal berstatus *Menunggu* ditandai (`n dokumen`) di antrean penyetuju. Perubahan dokumen saja tidak mengajukan ulang persetujuan.
 
 ## Pasang, langkah demi langkah
 
 ### 1. Supabase
 1. Buat proyek di <https://supabase.com> (pilih region terdekat, mis. Singapore).
-2. **SQL Editor** -> tempel isi `supabase/schema.sql` -> **Run**. Lalu tempel dan **Run** `supabase/approval.sql` (alur persetujuan; aman diulang, dan jadwal lama otomatis berstatus disetujui). Jalankan `approval.sql` **sebelum** memasang ulang Edge Function `feed`, karena feed membaca kolom barunya.
+2. **SQL Editor** -> tempel isi `supabase/schema.sql` -> **Run**. Lalu tempel dan **Run** `supabase/approval.sql` (alur persetujuan; aman diulang, dan jadwal lama otomatis berstatus disetujui). Jalankan `approval.sql` **sebelum** memasang ulang Edge Function `feed`, karena feed membaca kolom barunya. Terakhir tempel dan **Run** `supabase/documents.sql` bila ingin fitur unggah dokumen (urutannya: schema, approval, documents; `documents.sql` boleh menyusul kapan saja).
 3. **Authentication > Providers > Email**: matikan *Allow new users to sign up* (disarankan). Buat akun lewat **Authentication > Users > Add user** (centang *Auto Confirm*).
 4. Jadikan diri Anda admin (SQL Editor):
    ```sql

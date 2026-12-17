@@ -312,3 +312,4 @@ alter publication supabase_realtime add table public.entries;
 -- ---------------------------------------------------------------------
 -- 9. Alur approval (persetujuan) per area/ruang: jalankan supabase/approval.sql SETELAH file ini.
 -- ---------------------------------------------------------------------
+-- 10. Unggah dokumen pada booking (bucket Storage + tabel entry_files): jalankan supabase/documents.sql SETELAH approval.sql.
