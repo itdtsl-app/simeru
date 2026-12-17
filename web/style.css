@@ -129,3 +129,9 @@ button.linkbtn { font-size: 13px; }
 .docitem button.linkbtn { color: #b03a2e; margin-left: 10px; font-size: 12px; }
 .docitem button.linkbtn:hover { color: #7b241c; }
 .frow input[type=file] { max-width: 100%; }
+
+/* ---- riwayat persetujuan ---- */
+.tag.approved { background: #cfe8cf; }
+.tag.submitted, .tag.resubmitted { background: #ffe9a8; }
+.logitem { margin-bottom: 4px; }
+.tablewrap { overflow-x: auto; }

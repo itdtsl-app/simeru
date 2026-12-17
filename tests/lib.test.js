@@ -143,6 +143,8 @@ assert.ok(!/[0O1lI]/.test(L.PW_ALPHABET), 'tanpa karakter yang mudah tertukar');
   assert.strictEqual(L.approvalStatus({ approval_status: 'rejected' }), 'rejected');
   assert.strictEqual(L.approvalStatus({ approval_status: 'hack' }), 'approved');
   assert.deepStrictEqual(Object.keys(L.APPROVAL_LABELS), ['approved', 'pending', 'rejected']);
+  // label log harus mencakup semua nilai CHECK di tabel approval_log (approval.sql)
+  assert.deepStrictEqual(Object.keys(L.LOG_LABELS).sort(), ['approved', 'rejected', 'resubmitted', 'submitted']);
 }
 
 // --- dokumen pendukung

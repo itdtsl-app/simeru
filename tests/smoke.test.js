@@ -85,14 +85,15 @@ function makeEnv(role, hash, opts) {
     approvers: (opts.scopes || []).map((sc, i) => Object.assign({ id: i + 1, user_id: 'u1', area_id: null, room_id: null }, sc)),
     profiles: [{ id: 'u1', display_name: 'Paul', role: 'admin' }, { id: 'u9', display_name: 'Budi', role: 'user' }],
     approval_notes: opts.notes || [],
-    entry_files: opts.files || []
+    entry_files: opts.files || [],
+    approval_log: opts.log || []
   };
   if (opts.areaApproval) { DATA.areas[0].approval_enabled = true; }
   if (opts.roomApproval) { DATA.rooms.forEach((r) => { if (r.id in opts.roomApproval) r.approval_enabled = opts.roomApproval[r.id]; }); }
   if (opts.extraApprovers) { DATA.approvers.push(...opts.extraApprovers); }
   if (opts.extraEntries) { DATA.entries.push(...opts.extraEntries); }
   DATA.events = DATA.entries.map((e) => Object.assign({ room_name: 'Ruang', area_name: 'Area', area_id: 1 }, e));
-  const calls = { rpc: [], ops: [], fn: [], auth: [], selects: [], storage: [] };
+  const calls = { rpc: [], ops: [], fn: [], auth: [], selects: [], storage: [], seq: [] };   // seq: urutan unggah/insert/rpc
   function qb(table) {
     const st = { table, op: 'select', values: null, filters: [], head: false };
     const q = {
@@ -116,6 +117,7 @@ function makeEnv(role, hash, opts) {
           res = st.head
             ? { data: null, count: pendingCount ? rows.length : DATA.entryCount, error: null }
             : { data: rows, error: null };
+          if (opts.logError && table === 'approval_log') { res = { data: null, error: opts.logError }; }
           if (opts.entriesError && !st.head && (table === 'entries' || table === 'events')) { res = { data: null, error: opts.entriesError }; }
         } else {
           calls.ops.push(st);
@@ -128,6 +130,7 @@ function makeEnv(role, hash, opts) {
               DATA.entry_files = DATA.entry_files.filter((r) => !gone.includes(r.entry_id));
             }
           }
+          if (table === 'entry_files' && st.op === 'insert') { calls.seq.push('insert:entry_files'); }
           if (opts.docInsertError && table === 'entry_files' && st.op === 'insert') { res = { data: null, error: { message: opts.docInsertError } }; }
         }
         return Promise.resolve(res).then(ok, ko);
@@ -141,6 +144,7 @@ function makeEnv(role, hash, opts) {
         return {
           upload(path, file, o) {
             calls.storage.push({ op: 'upload', bucket, path, file, contentType: o && o.contentType });
+            calls.seq.push('upload');
             return Promise.resolve(opts.uploadError ? { data: null, error: { message: opts.uploadError } } : { data: { path }, error: null });
           },
           remove(paths) { calls.storage.push({ op: 'remove', bucket, paths }); return Promise.resolve({ data: [], error: null }); },
@@ -160,6 +164,11 @@ function makeEnv(role, hash, opts) {
           : { data: DATA.users, error: null });
       }
       if (name === 'set_user_role') { return Promise.resolve({ data: null, error: null }); }
+      calls.seq.push('rpc:' + name);
+      if (name === 'resubmit_booking') {
+        if (opts.resubmitError) { return Promise.resolve({ data: null, error: { message: opts.resubmitError } }); }
+        return Promise.resolve({ data: opts.resubmitResult || { status: 'pending', changed: true }, error: null });
+      }
       if (name === 'decide_booking') {
         if (opts.decideError) { return Promise.resolve({ data: null, error: { message: opts.decideError } }); }
         return Promise.resolve({ data: opts.decideResult || { updated: args.p_ids.length, denied: 0, conflicts: 0 }, error: null });
@@ -1117,6 +1126,247 @@ async function scenarioApproverSeesDocsAndRejectedBadge() {
   assert.strictEqual(find(env.byId.nav, (x) => x.className === 'badge warn').length, 0);
 }
 
+// ======================================================================
+//  RIWAYAT (LOG) PERSETUJUAN DAN PENGAJUAN ULANG
+// ======================================================================
+const logRow = (o) => Object.assign({ entry_id: 3, room_name: 'Ruang A', area_name: 'Ruang Pertemuan dan Seminar',
+  entry_name: 'Kuliah Tamu', start_time: iso(today, '15:00'), end_time: iso(today, '16:00'),
+  requester_name: 'Citra', actor_name: 'Budi', note: null, created_at: iso(today, '10:00') }, o);
+
+async function scenarioApprovalLog() {
+  const log = [
+    logRow({ id: 1, action: 'submitted', actor_name: 'Citra', entry_name: 'Diajukan Saja' }),
+    logRow({ id: 2, action: 'approved', entry_name: 'Seminar Disetujui', note: 'Silakan, jangan lupa kunci' }),
+    logRow({ id: 3, action: 'rejected', entry_name: 'Rapat Ditolak', note: 'Bentrok dengan ujian', entry_id: null })   // jadwalnya sudah dihapus
+  ];
+  // penyetuju: riwayat keputusan tampil walau tidak ada antrean; bawaannya hanya disetujui + ditolak
+  let env = makeEnv('user', '#view=approvals', { areaApproval: true, scopes: [{ area_id: 1 }], log });
+  await wait(80);
+  let t = env.byId.main.textContent;
+  assert.ok(t.includes('Riwayat persetujuan (2)'), t.slice(0, 400));
+  assert.ok(t.includes('Seminar Disetujui') && t.includes('Rapat Ditolak'));
+  assert.ok(!t.includes('Diajukan Saja'), 'kejadian "diajukan" tidak ikut di tampilan keputusan');
+  assert.ok(t.includes('Silakan, jangan lupa kunci') && t.includes('Bentrok dengan ujian'), 'alasan/catatan tampil');
+  assert.ok(t.includes('Budi'), 'pelaku keputusan tampil');
+  assert.ok(t.includes('Catatan permanen'), 'pengguna diberi tahu bahwa ini catatan permanen');
+  assert.ok(!/null|undefined|\[object/.test(t));
+  const tags = find(env.byId.main, (e) => /^tag (approved|rejected)$/.test(e.className)).map((e) => e.textContent);
+  assert.deepStrictEqual(tags.sort(), ['Disetujui', 'Ditolak']);
+  const q = env.calls.selects.filter((c) => c.table === 'approval_log' && c.filters.some((f) => f[0] === 'in' && f[1] === 'action'))[0];
+  assert.deepStrictEqual(plain(q.filters.find((f) => f[0] === 'in')[2]), ['approved', 'rejected']);
+
+  // filter: semua kejadian
+  pick(input(env.byId.main, 'logfilter'), 'all');
+  await input(env.byId.main, 'logfilter').fire('change');
+  await wait(60);
+  t = env.byId.main.textContent;
+  assert.ok(t.includes('Riwayat persetujuan (3)') && t.includes('Diajukan Saja'), t.slice(0, 300));
+  // filter: hanya ditolak
+  pick(input(env.byId.main, 'logfilter'), 'rejected');
+  await input(env.byId.main, 'logfilter').fire('change');
+  await wait(60);
+  t = env.byId.main.textContent;
+  assert.ok(t.includes('Riwayat persetujuan (1)') && t.includes('Rapat Ditolak') && !t.includes('Seminar Disetujui'));
+
+  // admin juga melihat riwayat; ekspor CSV tersedia
+  env = makeEnv('admin', '#view=approvals', { log });
+  await wait(80);
+  assert.ok(env.byId.main.textContent.includes('Riwayat persetujuan (2)'));
+  assert.strictEqual(btn(env.byId.main, 'Unduh CSV') ? 1 : 0, 1);
+
+  // pemesan biasa (bukan penyetuju): tidak ada bagian riwayat, dan tidak meminta log sama sekali
+  env = makeEnv('user', '#view=approvals', { areaApproval: true, log });
+  await wait(80);
+  assert.ok(!env.byId.main.textContent.includes('Riwayat persetujuan'));
+  assert.strictEqual(env.calls.selects.filter((c) => c.table === 'approval_log' && !c.filters.some((f) => f[1] === 'entry_id')).length, 0);
+
+  // riwayat kosong
+  env = makeEnv('admin', '#view=approvals', {});
+  await wait(80);
+  assert.ok(env.byId.main.textContent.includes('Riwayat persetujuan (0)') && env.byId.main.textContent.includes('Belum ada catatan'));
+  assert.strictEqual(find(env.byId.main, (e) => e.tagName === 'BUTTON' && e.textContent === 'Unduh CSV').length, 0, 'tanpa data: tanpa tombol CSV');
+
+  // approval.sql belum dijalankan ulang: antrean tetap tampil, riwayat memberi petunjuk (halaman tidak rusak)
+  const pending = entry({ id: 3, room_id: 10, name: 'Kuliah Tamu', approval_status: 'pending', ...at('15:00', '16:00') });
+  env = makeEnv('admin', '#view=approvals', { extraEntries: [pending],
+    logError: { code: 'PGRST205', message: "Could not find the table 'public.approval_log' in the schema cache" } });
+  await wait(80);
+  t = env.byId.main.textContent;
+  assert.ok(t.includes('Menunggu keputusan Anda (1)') && t.includes('Kuliah Tamu'), 'antrean tetap berfungsi');
+  assert.ok(t.includes('Riwayat belum tersedia') && t.includes('approval.sql'), t.slice(-300));
+}
+
+async function scenarioResubmit() {
+  const rej = entry({ id: 7, room_id: 10, name: 'Seminar Ditolak', approval_status: 'rejected', created_by: 'u1', created_by_name: 'Paul', ...at('11:00', '12:00') });
+  const base = { areaApproval: true, extraEntries: [rej], notes: [{ entry_id: 7, note: 'Surat permohonan belum dilampirkan' }] };
+
+  // dari halaman Persetujuan: tombol di baris jadwal yang ditolak
+  let env = makeEnv('user', '#view=approvals', base);
+  await wait(80);
+  await btn(env.byId.main, 'Lengkapi & ajukan ulang').fire('click');
+  await wait(20);
+  assert.ok(env.byId.dlg.open && env.byId.dlg.textContent.includes('Alasan penolakan: Surat permohonan belum dilampirkan'), env.byId.dlg.textContent);
+  let form = find(env.byId.dlg, (e) => e.tagName === 'FORM')[0];
+
+  // tanpa dokumen dan tanpa catatan: ditahan
+  await form.fire('submit');
+  assert.ok(formErr(env.byId.dlg).includes('Lampirkan dokumen pendukung atau tulis catatan'));
+  assert.strictEqual(env.calls.rpc.filter((r) => r.name === 'resubmit_booking').length, 0);
+  // dokumen tidak sah: ditolak sebelum diunggah
+  find(form, (e) => e.attrs.type === 'file')[0].files = [{ name: 'x.exe', size: 5, type: '' }];
+  await form.fire('submit');
+  assert.ok(formErr(env.byId.dlg).includes('tidak didukung') && env.calls.storage.length === 0);
+
+  // dengan dokumen + catatan: unggah -> simpan baris -> ajukan ulang (urutan penting)
+  find(form, (e) => e.attrs.type === 'file')[0].files = [pdf('Surat Permohonan.pdf', 3000)];
+  input(form, 'note').value = 'Surat sudah dilampirkan';
+  await form.fire('submit');
+  await wait(40);
+  assert.deepStrictEqual(plain(env.calls.seq.filter((x) => x !== 'rpc:create_booking')), ['upload', 'insert:entry_files', 'rpc:resubmit_booking'],
+    'dokumen harus terlampir SEBELUM jadwal muncul lagi di antrean penyetuju');
+  const ins = env.calls.ops.filter((o) => o.table === 'entry_files' && o.op === 'insert')[0];
+  assert.strictEqual(ins.values[0].entry_id, 7);
+  assert.strictEqual(ins.values[0].filename, 'Surat Permohonan.pdf');
+  const rs = env.calls.rpc.filter((r) => r.name === 'resubmit_booking')[0];
+  assert.deepStrictEqual(plain(rs.args), { p_id: 7, p_note: 'Surat sudah dilampirkan' });
+  assert.ok(env.byId.msg.textContent.includes('kembali menunggu persetujuan'), env.byId.msg.textContent);
+  assert.ok(!env.byId.dlg.open);
+
+  // hanya catatan (tanpa dokumen): tidak ada unggahan
+  env = makeEnv('user', '#view=approvals', base);
+  await wait(80);
+  await btn(env.byId.main, 'Lengkapi & ajukan ulang').fire('click');
+  form = find(env.byId.dlg, (e) => e.tagName === 'FORM')[0];
+  input(form, 'note').value = 'Mohon dipertimbangkan kembali';
+  await form.fire('submit');
+  await wait(40);
+  assert.deepStrictEqual(plain(env.calls.seq), ['rpc:resubmit_booking']);
+  assert.strictEqual(env.calls.storage.length, 0);
+
+  // gagal menyimpan baris dokumen: berkas dibersihkan, jadwal TIDAK diajukan ulang
+  env = makeEnv('user', '#view=approvals', Object.assign({ docInsertError: 'new row violates row-level security policy for table "entry_files"' }, base));
+  await wait(80);
+  await btn(env.byId.main, 'Lengkapi & ajukan ulang').fire('click');
+  form = find(env.byId.dlg, (e) => e.tagName === 'FORM')[0];
+  find(form, (e) => e.attrs.type === 'file')[0].files = [pdf('a.pdf')];
+  await form.fire('submit');
+  await wait(40);
+  assert.ok(formErr(env.byId.dlg).includes('Dokumen gagal disimpan'));
+  assert.strictEqual(env.calls.storage.filter((c) => c.op === 'remove').length, 1);
+  assert.strictEqual(env.calls.rpc.filter((r) => r.name === 'resubmit_booking').length, 0);
+  assert.ok(env.byId.dlg.open);
+
+  // slot sudah diambil orang lain: galat dari database ditampilkan, dialog tetap terbuka
+  env = makeEnv('user', '#view=approvals', Object.assign({ resubmitError: 'conflicting key value violates exclusion constraint "entries_no_overlap"' }, base));
+  await wait(80);
+  await btn(env.byId.main, 'Lengkapi & ajukan ulang').fire('click');
+  form = find(env.byId.dlg, (e) => e.tagName === 'FORM')[0];
+  input(form, 'note').value = 'coba lagi';
+  await form.fire('submit');
+  await wait(40);
+  assert.ok(env.byId.dlg.open && formErr(env.byId.dlg).length > 0);
+
+  // ruangan sudah tidak wajib persetujuan: hasilnya disetujui langsung, dan pesan jujur
+  env = makeEnv('user', '#view=approvals', Object.assign({ resubmitResult: { status: 'approved', changed: true } }, base));
+  await wait(80);
+  await btn(env.byId.main, 'Lengkapi & ajukan ulang').fire('click');
+  form = find(env.byId.dlg, (e) => e.tagName === 'FORM')[0];
+  input(form, 'note').value = 'x';
+  await form.fire('submit');
+  await wait(40);
+  assert.ok(env.byId.msg.textContent.includes('langsung disetujui'));
+
+  // sudah bukan "ditolak" (mis. diajukan ulang dari tab lain): pesan bukan hijau
+  env = makeEnv('user', '#view=approvals', Object.assign({ resubmitResult: { status: 'pending', changed: false } }, base));
+  await wait(80);
+  await btn(env.byId.main, 'Lengkapi & ajukan ulang').fire('click');
+  form = find(env.byId.dlg, (e) => e.tagName === 'FORM')[0];
+  input(form, 'note').value = 'x';
+  await form.fire('submit');
+  await wait(40);
+  assert.ok(env.byId.msg.textContent.includes('tidak lagi berstatus ditolak') && !env.byId.msg.className.includes('ok'));
+}
+
+async function scenarioResubmitFromDetailAndEdit() {
+  const rej = entry({ id: 7, room_id: 10, name: 'Seminar Ditolak', approval_status: 'rejected', created_by: 'u1', created_by_name: 'Paul', ...at('11:00', '12:00') });
+  const other = entry({ id: 8, room_id: 10, name: 'Milik Orang Lain Ditolak', approval_status: 'rejected', created_by: 'u2', ...at('13:00', '14:00') });
+  const log = [
+    { action: 'submitted', actor_name: 'Paul', note: null, created_at: iso(today, '08:00'), entry_id: 7 },
+    { action: 'rejected', actor_name: 'Budi', note: 'Surat belum ada', created_at: iso(today, '09:00'), entry_id: 7 }
+  ];
+  // detail via halaman Pengajuan saya: tombol ajukan ulang + riwayat dari log
+  let env = makeEnv('user', '#view=approvals', { areaApproval: true, extraEntries: [rej, other], notes: [{ entry_id: 7, note: 'Surat belum ada' }], log });
+  await wait(80);
+  await find(env.byId.main, (e) => e.className === 'row')[0].fire('click');
+  await wait(30);
+  const texts = find(env.byId.dlg, (e) => e.tagName === 'BUTTON').map((b) => b.textContent);
+  assert.ok(texts.includes('Lengkapi & ajukan ulang'), texts.join(','));
+  const d = env.byId.dlg.textContent;
+  assert.ok(d.includes('Riwayat') && d.includes('Diajukan oleh Paul') && d.includes('Ditolak oleh Budi') && d.includes('Surat belum ada'), d);
+  assert.ok(d.indexOf('Diajukan') < d.indexOf('Ditolak oleh'), 'riwayat berurutan dari yang lama');
+
+  // "Pengajuan saya" hanya memuat milik sendiri: jadwal ditolak milik orang lain (id 8) tidak muncul, sehingga
+  // tombol ajukan ulang tidak pernah tersedia untuk jadwal itu. (Jadwal ditolak juga disembunyikan dari grid, jadi
+  // tidak ada jalur UI lain untuk membukanya; yang menjaga sebenarnya adalah RLS + trigger di database.)
+  assert.ok(!env.byId.main.textContent.includes('Milik Orang Lain Ditolak'));
+  assert.strictEqual(find(env.byId.main, (e) => e.tagName === 'BUTTON' && e.textContent === 'Lengkapi & ajukan ulang').length, 1);
+
+  // form Ubah pada jadwal ditolak: pemberitahuan, lalu dokumen baru = diajukan ulang
+  env = makeEnv('user', '#view=approvals', { areaApproval: true, extraEntries: [rej], updateReturn: { id: 7, approval_status: 'rejected' },
+    notes: [{ entry_id: 7, note: 'x' }] });
+  await wait(80);
+  await find(env.byId.main, (e) => e.className === 'row')[0].fire('click');
+  await btn(env.byId.dlg, 'Ubah').fire('click');
+  let form = find(env.byId.dlg, (e) => e.tagName === 'FORM')[0];
+  const note = find(form, (e) => e.className === 'apnote')[0];
+  assert.strictEqual(note.hidden, false);
+  assert.ok(note.textContent.includes('Jadwal ini ditolak') && note.textContent.includes('mengajukannya kembali'));
+  find(form, (e) => e.attrs.type === 'file')[0].files = [pdf('Lengkap.pdf', 500)];
+  await form.fire('submit');
+  await wait(50);
+  assert.deepStrictEqual(plain(env.calls.seq), ['upload', 'insert:entry_files', 'rpc:resubmit_booking'], 'dokumen terlampir dulu, baru diajukan ulang');
+  assert.deepStrictEqual(plain(env.calls.rpc.filter((r) => r.name === 'resubmit_booking')[0].args), { p_id: 7, p_note: null });
+  assert.ok(env.byId.msg.textContent.includes('diajukan ulang'), env.byId.msg.textContent);
+
+  // form Ubah pada jadwal ditolak TANPA dokumen baru: tidak diajukan ulang diam-diam
+  env = makeEnv('user', '#view=approvals', { areaApproval: true, extraEntries: [rej], updateReturn: { id: 7, approval_status: 'rejected' }, notes: [] });
+  await wait(80);
+  await find(env.byId.main, (e) => e.className === 'row')[0].fire('click');
+  await btn(env.byId.dlg, 'Ubah').fire('click');
+  form = find(env.byId.dlg, (e) => e.tagName === 'FORM')[0];
+  await form.fire('submit');
+  await wait(50);
+  assert.strictEqual(env.calls.rpc.filter((r) => r.name === 'resubmit_booking').length, 0);
+
+  // jadwal yang sudah disetujui + dokumen baru: TIDAK memicu pengajuan ulang
+  env = makeEnv('user', '', { updateReturn: { id: 1, approval_status: 'approved' } });
+  await wait(80);
+  await find(env.byId.main, (e) => e.className.startsWith('entry')).filter((b) => /paul/.test(b.textContent))[0].fire('click');
+  await btn(env.byId.dlg, 'Ubah').fire('click');
+  form = find(env.byId.dlg, (e) => e.tagName === 'FORM')[0];
+  assert.strictEqual(find(form, (e) => e.className === 'apnote')[0].hidden, true, 'jadwal disetujui: tanpa pemberitahuan penolakan');
+  find(form, (e) => e.attrs.type === 'file')[0].files = [pdf('Tambahan.pdf', 500)];
+  await form.fire('submit');
+  await wait(50);
+  assert.strictEqual(env.calls.rpc.filter((r) => r.name === 'resubmit_booking').length, 0);
+
+  // antrean penyetuju menandai pengajuan ulang beserta catatan pemesan
+  const again = entry({ id: 3, room_id: 10, name: 'Kuliah Tamu', approval_status: 'pending', ...at('15:00', '16:00') });
+  env = makeEnv('user', '#view=approvals', { areaApproval: true, extraEntries: [again], scopes: [{ area_id: 1 }],
+    log: [{ entry_id: 3, action: 'resubmitted', note: 'Dokumen sudah lengkap', created_at: iso(today, '12:00') }] });
+  await wait(80);
+  const t = env.byId.main.textContent;
+  const reTags = find(env.byId.main, (e) => e.className === 'tag resubmitted');
+  assert.strictEqual(reTags.length, 1, 'satu tanda pengajuan ulang di antrean');
+  assert.strictEqual(reTags[0].textContent, 'Diajukan ulang');
+  assert.ok(t.includes('Catatan pemesan: Dokumen sudah lengkap'), t.slice(0, 500));
+  // jadwal yang baru pertama kali diajukan: tanpa tanda
+  env = makeEnv('user', '#view=approvals', { areaApproval: true, extraEntries: [again], scopes: [{ area_id: 1 }] });
+  await wait(80);
+  assert.strictEqual(find(env.byId.main, (e) => e.className === 'tag resubmitted').length, 0, 'pengajuan pertama: tanpa tanda');
+  assert.ok(!env.byId.main.textContent.includes('Catatan pemesan'));
+}
+
 (async () => {
   await scenarioUser();
   await scenarioUserCannotOpenAdmin();
@@ -1136,6 +1386,9 @@ async function scenarioApproverSeesDocsAndRejectedBadge() {
   await scenarioDocsDetailAndEdit();
   await scenarioDocsDeleteCleansStorage();
   await scenarioApproverSeesDocsAndRejectedBadge();
+  await scenarioApprovalLog();
+  await scenarioResubmit();
+  await scenarioResubmitFromDetailAndEdit();
   console.log('smoke.test.js: semua tes lulus');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -14,6 +14,8 @@
 
   // Status persetujuan jadwal (kolom entries.approval_status)
   var APPROVAL_LABELS = { approved: 'Disetujui', pending: 'Menunggu', rejected: 'Ditolak' };
+  // Jenis kejadian di log persetujuan (tabel approval_log)
+  var LOG_LABELS = { submitted: 'Diajukan', resubmitted: 'Diajukan ulang', approved: 'Disetujui', rejected: 'Ditolak' };
 
   // Pilihan warna cepat di form
   var PALETTE = [
@@ -283,7 +285,7 @@
 
   return {
     TYPE_COLORS: TYPE_COLORS, TYPE_LABELS: TYPE_LABELS, PALETTE: PALETTE,
-    APPROVAL_LABELS: APPROVAL_LABELS, approvalStatus: approvalStatus, needsApproval: needsApproval,
+    APPROVAL_LABELS: APPROVAL_LABELS, LOG_LABELS: LOG_LABELS, approvalStatus: approvalStatus, needsApproval: needsApproval,
     canApproveRoom: canApproveRoom,
     DOC_MAX_FILES: DOC_MAX_FILES, DOC_MAX_BYTES: DOC_MAX_BYTES, docMime: docMime, safeFileName: safeFileName,
     formatBytes: formatBytes, validateDocs: validateDocs,

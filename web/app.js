@@ -58,9 +58,11 @@
     pendingCount: 0,                    // jumlah jadwal yang menunggu keputusan pengguna (lencana menu)
     rejectedCount: 0,                   // jumlah pengajuan milik pengguna yang ditolak dan belum lewat (lencana menu)
     apPast: false,                      // halaman Persetujuan: termasuk yang sudah lewat
+    logFilter: 'decisions',             // halaman Persetujuan: jenis kejadian yang ditampilkan di riwayat
     live: false
   };
   var loadToken = 0;
+  var DOC_ACCEPT = '.pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png';
   var DOC_BUCKET = 'booking-docs';   // bucket privat Supabase Storage (supabase/documents.sql)
   var nowCtx = null;
 
@@ -81,7 +83,7 @@
 
   function errText(err) {
     if (!err) { return 'Terjadi kesalahan.'; }
-    if (/approval|approvers|decide_booking|decided_/.test(err.message || '') &&
+    if (/approval|approvers|decide_booking|resubmit_booking|decided_/.test(err.message || '') &&
         ['42703', '42P01', 'PGRST205', 'PGRST202'].indexOf(err.code) >= 0) {
       return 'Fitur persetujuan belum dipasang di database. Jalankan supabase/approval.sql di SQL Editor Supabase, lalu muat ulang halaman (Ctrl+F5).';
     }
@@ -468,6 +470,12 @@
     try { await sb.storage.from(DOC_BUCKET).remove(docs.map(function (d) { return d.path; })); } catch (x) { /* upaya terbaik */ }
   }
 
+  function docRows(entryId, uploaded) {
+    return uploaded.map(function (d) {
+      return { entry_id: entryId, path: d.path, filename: d.filename, size_bytes: d.size, content_type: d.type };
+    });
+  }
+
   async function uploadDocs(files) {
     var folder = S.session.user.id + '/' + crypto.randomUUID();
     var done = [];
@@ -526,6 +534,21 @@
     loadDocs(e, dt, dd);
   }
 
+  // Riwayat persetujuan satu jadwal (dari log; terlihat oleh pemesan dan penyetuju, diatur RLS).
+  async function loadHistory(e, dt, dd) {
+    var res = await sb.from('approval_log').select('action, actor_name, note, created_at').eq('entry_id', e.id).order('created_at');
+    if (res.error || !res.data || !res.data.length) { return; }
+    dd.replaceChildren.apply(dd, res.data.map(function (r) {
+      var t = Date.parse(r.created_at);
+      return h('div', { class: 'logitem' },
+        L.shortDate(L.msToDate(t, OFF)) + ' ' + L.msToTime(t, OFF) + ' \u2013 ',
+        h('strong', null, L.LOG_LABELS[r.action] || r.action),
+        r.actor_name ? ' oleh ' + r.actor_name : '',
+        r.note ? h('div', { class: 'muted' }, r.note) : null);
+    }));
+    dt.hidden = false; dd.hidden = false;
+  }
+
   function openDetail(e) {
     var s = Date.parse(e.start_time), en = Date.parse(e.end_time);
     var sd = L.msToDate(s, OFF), ed = L.msToDate(en, OFF);
@@ -541,6 +564,9 @@
       actions.unshift(h('button', { class: 'danger', onclick: function () { openDelete(e); } }, 'Hapus'),
         h('button', { class: 'primary', onclick: function () { openForm({ entry: e }); } }, 'Ubah'));
     }
+    if (st === 'rejected' && S.session && e.created_by === S.session.user.id) {
+      actions.unshift(h('button', { class: 'primary', onclick: function () { openResubmit(e); } }, 'Lengkapi & ajukan ulang'));
+    }
     if (canApprove(e)) {
       if (st !== 'rejected') {
         actions.unshift(h('button', { class: 'danger', onclick: function () { openDecision(e, 'rejected'); } },
@@ -555,7 +581,8 @@
     var apRows = null;
     var noteDt = h('dt', { hidden: true }, 'Catatan'), noteDd = h('dd', { hidden: true });
     var docDt = h('dt', { hidden: true }, 'Dokumen'), docDd = h('dd', { hidden: true });
-    if (S.session) { loadDocs(e, docDt, docDd); }
+    var hisDt = h('dt', { hidden: true }, 'Riwayat'), hisDd = h('dd', { hidden: true });
+    if (S.session) { loadDocs(e, docDt, docDd); loadHistory(e, hisDt, hisDd); }
     if (st !== 'approved' || e.decided_by_name) {
       var apText = st === 'pending' ? 'Menunggu persetujuan' : L.APPROVAL_LABELS[st];
       if (e.decided_by_name && e.decided_at) {
@@ -585,10 +612,68 @@
         h('dt', null, 'Status'), h('dd', null, e.tentative ? 'Tentatif' : 'Dikonfirmasi'),
         apRows,
         docDt, docDd,
+        hisDt, hisDd,
         h('dt', null, 'Dibuat oleh'), h('dd', null, e.created_by_name || '-'),
         e.series_id ? [h('dt', null, 'Berulang'), h('dd', null, 'Bagian dari jadwal berulang')] : null),
       h('div', { class: 'actions' }, actions)
     ]);
+  }
+
+  // ------------------------------------------------------------------ ajukan ulang jadwal yang ditolak
+  // Urutan: unggah berkas -> simpan barisnya -> resubmit_booking(). Dengan begitu jadwal baru muncul lagi
+  // di antrean penyetuju SETELAH dokumennya terlampir. Bila langkah gagal, yang sudah terunggah dibersihkan.
+  function openResubmit(e) {
+    var note = h('textarea', { rows: 3, name: 'note', maxlength: 500,
+      placeholder: 'Catatan untuk penyetuju (mis. dokumen yang diminta sudah dilengkapi)' });
+    var fileInput = h('input', { type: 'file', name: 'docs', multiple: true, accept: DOC_ACCEPT });
+    var reason = h('div', { class: 'apnote' }, 'Memuat alasan penolakan\u2026');
+    var err = h('div', { class: 'ferr', hidden: true });
+    function fail(t) { err.textContent = t; err.hidden = false; }
+    var sendBtn = h('button', { type: 'submit', class: 'primary' }, 'Ajukan ulang');
+    sb.from('approval_notes').select('note').eq('entry_id', e.id).limit(1).then(function (res) {
+      var n = res && !res.error && res.data && res.data.length ? res.data[0].note : null;
+      reason.textContent = n ? 'Alasan penolakan: ' + n : 'Jadwal ini ditolak.';
+    });
+
+    async function submit(ev) {
+      ev.preventDefault();
+      err.hidden = true;
+      var picked = Array.prototype.slice.call(fileInput.files || []);
+      var docErr = L.validateDocs(picked);
+      if (docErr) { fail(docErr); return; }
+      if (!picked.length && !note.value.trim()) { fail('Lampirkan dokumen pendukung atau tulis catatan untuk penyetuju.'); return; }
+      sendBtn.disabled = true;
+      try {
+        if (picked.length) {
+          var uploaded;
+          try { uploaded = await uploadDocs(picked); }
+          catch (x) { fail('Gagal mengunggah dokumen: ' + errText(x)); return; }
+          var ins = await sb.from('entry_files').insert(docRows(e.id, uploaded));
+          if (ins.error) { await removeUploaded(uploaded); fail('Dokumen gagal disimpan: ' + errText(ins.error)); return; }
+        }
+        var res = await sb.rpc('resubmit_booking', { p_id: e.id, p_note: note.value.trim() || null });
+        if (res.error) { fail(errText(res.error)); return; }
+        var out = res.data || {};
+        closeDialog();
+        showMsg(!out.changed ? 'Jadwal ini tidak lagi berstatus ditolak.'
+          : out.status === 'pending' ? 'Pengajuan ulang terkirim. Jadwal kembali menunggu persetujuan.'
+          : 'Jadwal diajukan ulang dan langsung disetujui (ruangan ini tidak lagi wajib persetujuan).', !!out.changed);
+        RPT.result = null;
+        loadEntries();
+        refreshPending();
+      } finally {
+        sendBtn.disabled = false;
+      }
+    }
+
+    openDialog(h('form', { onsubmit: submit },
+      h('h3', null, 'Lengkapi dan ajukan ulang'),
+      h('p', null, h('strong', null, e.name), ' \u2013 ' + (e.room_name || (roomById(e.room_id) || {}).name || '')),
+      reason, err,
+      row('Dokumen tambahan', h('div', null, fileInput,
+        h('div', { class: 'muted' }, 'PDF, Word, Excel, JPG, atau PNG; maksimal 5 file, masing-masing 5 MB.'))),
+      row('Catatan', note),
+      h('div', { class: 'actions' }, h('button', { type: 'button', onclick: closeDialog }, 'Batal'), sendBtn)));
   }
 
   // ------------------------------------------------------------------ keputusan: setujui / tolak
@@ -698,7 +783,7 @@
     var color = editing ? L.sanitizeColor(e.color) : null;
 
     var apNote = h('div', { class: 'apnote', hidden: true });
-    var fileInput = h('input', { type: 'file', name: 'docs', multiple: true, accept: '.pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png' });
+    var fileInput = h('input', { type: 'file', name: 'docs', multiple: true, accept: DOC_ACCEPT });
     function pickedFiles() { return Array.prototype.slice.call(fileInput.files || []); }
     var name = h('input', { type: 'text', maxlength: 80, required: true, value: editing ? e.name : '' });
     var descr = h('textarea', { rows: 4 }, editing && e.description ? e.description : '');
@@ -741,8 +826,11 @@
         var r = roomById(id);
         return roomNeedsApproval(id) && !(r && canApproveRoomObj(r));
       }).map(function (id) { return roomById(id).name; });
-      apNote.hidden = !need.length;
-      apNote.textContent = !need.length ? '' : editing
+      var wasRejected = editing && L.approvalStatus(e) === 'rejected';
+      apNote.hidden = !need.length && !wasRejected;
+      apNote.textContent = wasRejected
+        ? 'Jadwal ini ditolak. Menambahkan dokumen pendukung atau mengubah jadwal akan mengajukannya kembali ke penyetuju.'
+        : !need.length ? '' : editing
         ? 'Ruangan ini memerlukan persetujuan. Mengubah ruangan, waktu, atau isi jadwal akan mengajukannya kembali dan statusnya menjadi Menunggu.'
         : 'Perlu persetujuan: ' + need.join(', ') + '. Jadwal tersimpan dengan status Menunggu dan tetap memblokir slot sampai penyetuju memutuskan.';
     }
@@ -820,17 +908,22 @@
           }).eq('id', e.id).select('id, approval_status');
           if (upd.error) { await removeUploaded(uploaded); fail(errText(upd.error)); return; }
           if (!upd.data.length) { await removeUploaded(uploaded); fail('Tidak ada yang berubah (tidak punya izin?).'); return; }
+          var viaDocs = false;
           if (uploaded.length) {
-            var fins = await sb.from('entry_files').insert(uploaded.map(function (d) {
-              return { entry_id: e.id, path: d.path, filename: d.filename, size_bytes: d.size, content_type: d.type };
-            }));
+            var fins = await sb.from('entry_files').insert(docRows(e.id, uploaded));
             if (fins.error) {
               await removeUploaded(uploaded);
               fail('Jadwal sudah diperbarui, tetapi dokumen gagal disimpan: ' + errText(fins.error));
               return;
             }
+            // jadwal yang DITOLAK lalu dilengkapi dokumen = diajukan ulang, muncul lagi di antrean penyetuju
+            if (L.approvalStatus(e) === 'rejected' && upd.data[0].approval_status === 'rejected') {
+              var rs = await sb.rpc('resubmit_booking', { p_id: e.id, p_note: null });
+              if (rs.error) { fail('Jadwal dan dokumen sudah tersimpan, tetapi pengajuan ulang gagal: ' + errText(rs.error)); return; }
+              viaDocs = !!(rs.data && rs.data.changed);
+            }
           }
-          var resubmitted = upd.data[0].approval_status === 'pending' && L.approvalStatus(e) !== 'pending';
+          var resubmitted = viaDocs || (upd.data[0].approval_status === 'pending' && L.approvalStatus(e) !== 'pending');
           afterSave(sDate.value, roomIds[0], resubmitted
             ? 'Jadwal diperbarui dan diajukan ulang: menunggu persetujuan.' : 'Jadwal diperbarui.');
         } else {
@@ -1353,20 +1446,36 @@
       : null;
     var qMine = upcoming(sb.from('events').select('*').eq('created_by', S.session.user.id)
       .in('approval_status', ['pending', 'rejected'])).order('start_time').limit(200);
-    var results = await Promise.all([qQueue, qMine]);
+    // riwayat (log) untuk penyetuju/admin; RLS membatasi ke ruangan wewenangnya
+    var qLog = null;
+    if (isApprover()) {
+      qLog = sb.from('approval_log').select('*').order('created_at', { ascending: false }).limit(200);
+      if (S.logFilter === 'decisions') { qLog = qLog.in('action', ['approved', 'rejected']); }
+      else if (S.logFilter !== 'all') { qLog = qLog.eq('action', S.logFilter); }
+    }
+    var results = await Promise.all([qQueue, qMine, qLog]);
     if (token !== loadToken) { return; }
-    var bad = results.filter(function (r) { return r && r.error; })[0];
+    var bad = results.slice(0, 2).filter(function (r) { return r && r.error; })[0];
     if (bad) { showMsg('Gagal memuat persetujuan: ' + errText(bad.error)); main.replaceChildren(); return; }
     clearErr();
     var queue = results[0] ? results[0].data : [];
     var mine = results[1].data;
+    // galat log tidak boleh menggagalkan seluruh halaman (mis. approval.sql belum dijalankan ulang)
+    var logRows = results[2] && !results[2].error ? (results[2].data || []) : [];
+    var logErr = results[2] && results[2].error ? errText(results[2].error) : null;
 
     // jumlah dokumen per jadwal di antrean (agar penyetuju tahu ada lampiran); galat diabaikan
     var docCount = {};
+    var reNote = {};
     if (queue.length) {
       var dres = await sb.from('entry_files').select('entry_id').in('entry_id', queue.map(function (x) { return x.id; }));
       if (token !== loadToken) { return; }
       if (!dres.error && dres.data) { dres.data.forEach(function (d) { docCount[d.entry_id] = (docCount[d.entry_id] || 0) + 1; }); }
+      // pengajuan ulang: tampilkan tanda dan catatan pemesan (log 'resubmitted' terbaru)
+      var lres = await sb.from('approval_log').select('entry_id, note, created_at').in('entry_id', queue.map(function (x) { return x.id; }))
+        .eq('action', 'resubmitted').order('created_at');
+      if (token !== loadToken) { return; }
+      if (!lres.error && lres.data) { lres.data.forEach(function (r) { reNote[r.entry_id] = r; }); }
     }
 
     // alasan penolakan (RLS: hanya pemesan dan penyetuju yang dapat membacanya)
@@ -1388,6 +1497,8 @@
       return h('td', null, h('span', { class: 'dot', style: { backgroundColor: L.entryColor(e) } }), e.name,
         e.series_id ? h('span', { class: 'tag' }, 'Berulang') : null,
         docCount[e.id] ? h('span', { class: 'tag' }, docCount[e.id] + ' dokumen') : null,
+        reNote[e.id] ? h('span', { class: 'tag resubmitted' }, 'Diajukan ulang') : null,
+        reNote[e.id] && reNote[e.id].note ? h('div', { class: 'muted' }, 'Catatan pemesan: ' + reNote[e.id].note) : null,
         e.description ? h('div', { class: 'muted' }, e.description.length > 100 ? e.description.slice(0, 100) + '\u2026' : e.description) : null);
     }
     function roomCell(e) { return h('td', null, e.room_name, h('div', { class: 'muted' }, e.area_name)); }
@@ -1404,25 +1515,57 @@
             h('button', { class: 'danger', onclick: function (ev) { ev.stopPropagation(); openDecision(e, 'rejected'); } }, 'Tolak'))));
       });
       parts.push(h('h2', { class: 'daytitle' }, 'Menunggu keputusan Anda (' + queue.length + ')'));
-      parts.push(h('table', { class: 'list' },
+      parts.push(h('div', { class: 'tablewrap' }, h('table', { class: 'list' },
         h('thead', null, h('tr', null, h('th', null, 'Tanggal'), h('th', null, 'Waktu'), h('th', null, 'Acara'),
           h('th', null, 'Ruang'), h('th', null, 'Pemesan'), h('th', null, ''))),
-        h('tbody', null, qrows.length ? qrows : h('tr', null, h('td', { colspan: 6 }, 'Tidak ada jadwal yang menunggu keputusan.')))));
+        h('tbody', null, qrows.length ? qrows : h('tr', null, h('td', { colspan: 6 }, 'Tidak ada jadwal yang menunggu keputusan.'))))));
     }
 
     var mrows = mine.map(function (e) {
       return h('tr', { class: 'row', onclick: function () { openDetail(e); } },
         whenCells(e), titleCell(e), roomCell(e),
         h('td', null, approvalTag(e),
-          L.approvalStatus(e) === 'rejected' && notes[e.id] ? h('div', { class: 'muted' }, 'Alasan: ' + notes[e.id]) : null));
+          L.approvalStatus(e) === 'rejected' && notes[e.id] ? h('div', { class: 'muted' }, 'Alasan: ' + notes[e.id]) : null,
+          L.approvalStatus(e) === 'rejected' ? h('div', null, h('button', { class: 'primary',
+            onclick: function (ev) { ev.stopPropagation(); openResubmit(e); } }, 'Lengkapi & ajukan ulang')) : null));
     });
     parts.push(h('h2', { class: 'daytitle' }, 'Pengajuan saya (' + mine.length + ')'));
     parts.push(h('p', { class: 'muted' }, 'Jadwal Anda yang masih menunggu keputusan atau ditolak. ' +
       'Jadwal yang ditolak tidak memblokir ruangan; ubah lewat detail jadwal untuk mengajukan ulang.'));
-    parts.push(h('table', { class: 'list' },
+    parts.push(h('div', { class: 'tablewrap' }, h('table', { class: 'list' },
       h('thead', null, h('tr', null, h('th', null, 'Tanggal'), h('th', null, 'Waktu'), h('th', null, 'Acara'),
         h('th', null, 'Ruang'), h('th', null, 'Status'))),
-      h('tbody', null, mrows.length ? mrows : h('tr', null, h('td', { colspan: 5 }, 'Tidak ada pengajuan yang menunggu atau ditolak.')))));
+      h('tbody', null, mrows.length ? mrows : h('tr', null, h('td', { colspan: 5 }, 'Tidak ada pengajuan yang menunggu atau ditolak.'))))));
+
+    if (isApprover()) {
+      var filt = h('select', { name: 'logfilter', onchange: function () { S.logFilter = filt.value; renderApprovals(); } },
+        [['decisions', 'Keputusan (disetujui dan ditolak)'], ['approved', 'Disetujui'], ['rejected', 'Ditolak'],
+         ['submitted', 'Diajukan'], ['resubmitted', 'Diajukan ulang'], ['all', 'Semua kejadian']]
+          .map(function (o) { return h('option', { value: o[0], selected: o[0] === S.logFilter }, o[1]); }));
+      var lrows = logRows.map(function (r) {
+        var t = Date.parse(r.created_at), s0 = Date.parse(r.start_time), e0 = Date.parse(r.end_time);
+        return h('tr', null,
+          h('td', { class: 'time' }, L.shortDate(L.msToDate(t, OFF)) + ' ' + L.msToTime(t, OFF)),
+          h('td', null, h('span', { class: 'tag ' + r.action }, L.LOG_LABELS[r.action] || r.action)),
+          h('td', null, r.entry_name),
+          h('td', null, r.room_name || '-', r.area_name ? h('div', { class: 'muted' }, r.area_name) : null),
+          h('td', { class: 'time' }, s0 ? L.shortDate(L.msToDate(s0, OFF)) + ' ' + L.msToTime(s0, OFF) + '-' + L.msToTime(e0, OFF) : '-'),
+          h('td', null, r.requester_name || '-'),
+          h('td', null, r.actor_name || '-'),
+          h('td', null, r.note || ''));
+      });
+      parts.push(h('h2', { class: 'daytitle' }, 'Riwayat persetujuan (' + logRows.length + (logRows.length >= 200 ? '+' : '') + ')'));
+      parts.push(h('p', null, h('label', null, 'Tampilkan ', filt), ' ',
+        logRows.length ? h('button', { onclick: function () { downloadLogCsv(logRows); } }, 'Unduh CSV') : null));
+      parts.push(h('p', { class: 'muted' }, logErr ? 'Riwayat belum tersedia: ' + logErr
+        : 'Catatan permanen yang tetap ada walau jadwalnya diubah atau dihapus. Menampilkan 200 kejadian terbaru.'));
+      if (!logErr) {
+        parts.push(h('div', { class: 'tablewrap' }, h('table', { class: 'list' },
+          h('thead', null, h('tr', null, h('th', null, 'Waktu catat'), h('th', null, 'Aksi'), h('th', null, 'Acara'), h('th', null, 'Ruang'),
+            h('th', null, 'Jadwal'), h('th', null, 'Pemesan'), h('th', null, 'Oleh'), h('th', null, 'Catatan'))),
+          h('tbody', null, lrows.length ? lrows : h('tr', null, h('td', { colspan: 8 }, 'Belum ada catatan untuk pilihan ini.'))))));
+      }
+    }
     main.replaceChildren.apply(main, parts);
   }
 
@@ -1565,14 +1708,29 @@
         e.name, e.description || '', e.room_name, e.area_name, L.TYPE_LABELS[e.type] || e.type,
         e.tentative ? 'Tentatif' : 'Dikonfirmasi', L.APPROVAL_LABELS[L.approvalStatus(e)], e.created_by_name || '']));
     });
+    saveCsv(lines, 'laporan-simeru-' + RPT.from + '_sd_' + RPT.to + '.csv');
+  }
+
+  function saveCsv(lines, filename) {
     var blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
     var a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = 'laporan-simeru-' + RPT.from + '_sd_' + RPT.to + '.csv';
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  }
+
+  function downloadLogCsv(rows) {
+    var lines = [L.csvLine(['Waktu catat', 'Aksi', 'Acara', 'Area', 'Ruang', 'Tanggal jadwal', 'Mulai', 'Selesai', 'Pemesan', 'Oleh', 'Catatan'])];
+    rows.forEach(function (r) {
+      var t = Date.parse(r.created_at), s0 = Date.parse(r.start_time), e0 = Date.parse(r.end_time);
+      lines.push(L.csvLine([L.msToDate(t, OFF) + ' ' + L.msToTime(t, OFF), L.LOG_LABELS[r.action] || r.action, r.entry_name,
+        r.area_name || '', r.room_name || '', s0 ? L.msToDate(s0, OFF) : '', s0 ? L.msToTime(s0, OFF) : '', e0 ? L.msToTime(e0, OFF) : '',
+        r.requester_name || '', r.actor_name || '', r.note || '']));
+    });
+    saveCsv(lines, 'riwayat-persetujuan-' + L.todayStr(OFF) + '.csv');
   }
 
   // ------------------------------------------------------------------ halaman Pengguna (admin)
